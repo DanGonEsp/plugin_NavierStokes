@@ -119,6 +119,14 @@ public:
 		m_kTarget = kTarget;
 		m_omegaTarget = omegaTarget;
 	}
+	void set_sustaining_terms(number kAmbient, number omegaAmbient)
+	{
+		if(!std::isfinite(kAmbient) || !std::isfinite(omegaAmbient) || kAmbient < 0.0 || omegaAmbient < 0.0)
+			UG_THROW("RANSTurbulenceFV1: Invalid SST sustaining parameters.");
+
+		m_kAmbient = kAmbient;
+		m_omegaAmbient = omegaAmbient;
+	}
 	
 
 	/// Return selected turbulence model
@@ -285,6 +293,8 @@ protected:
 	number m_gamma1 = 5.0 / 9.0;
 	number m_gamma2 = 0.44;
 	number m_productionLimiter = 10.0;
+	number m_kAmbient = 0.0;
+	number m_omegaAmbient = 0.0;
 	
 	// F1 near-wall/interface regularization. Zero disables the regularization.
 	number m_f1RegularizationLength = 0.0;

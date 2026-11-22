@@ -523,33 +523,37 @@ add_jac_A_elem(LocalMatrix& J,
 		
 		// k-equation production derivative with respect to nodal omega.
 		// Hold F2 fixed in this source Jacobian.
-		if(m_linearizeKProductionCoupling and omegaActive && k > 0.0)
+		if(m_linearizeKProductionCoupling && omegaActive && k > 0.0)
 		{
-			const number strainMag =
-				strain_rate_magnitude(m_imVelocityGradientSCV[ip]);
+			const number strainMag = strain_rate_magnitude(m_imVelocityGradientSCV[ip]);
 
-			const number F2 = blending_function_F2(
-				k, omega, m_imKinViscositySCV[ip], m_imWallDistanceSCV[ip]);
+			const number F2 = blending_function_F2( k, omega, m_imKinViscositySCV[ip], m_imWallDistanceSCV[ip]);
 
-			const number nuT =
-				turbulent_kinematic_viscosity(k, omega, strainMag, F2);
+			const number nuT = turbulent_kinematic_viscosity(k, omega, strainMag, F2);
 
-			const number production = nuT * strainMag * strainMag;
-			const number productionLimit =
-				m_productionLimiter * m_betaStar * k * omega;
+			number divU = 0.0;
+
+			if(m_fullStressProduction)
+			{
+				const MathMatrix<dim, dim>& gradU = m_imVelocityGradientSCV[ip];
+
+				for(int d = 0; d < dim; ++d)
+					divU += gradU(d,d);
+			}
+
+			const number Q = strainMag * strainMag - (2.0/3.0) * divU * divU;
+
+			const number production = nuT * Q - (2.0/3.0) * k * divU;
+			const number productionLimit = m_productionLimiter * m_betaStar * k * omega;
 
 			number dPk_dOmega = 0.0;
 
 			if(production > productionLimit)
-			{
-				// Pk = limiter * betaStar * k * omega.
 				dPk_dOmega = m_productionLimiter * m_betaStar * k;
-			}
+
 			else if(m_a1 * omega >= strainMag * F2)
-			{
-				// Pk = (k / omega) * strainMag^2.
-				dPk_dOmega = -production / omega;
-			}
+				dPk_dOmega = -nuT * Q / omega;
+
 			// On the remaining branch, Pk is independent of omega with F2 fixed.
 
 			J(_K_, co, _OMEGA_, co) -= dPk_dOmega * volume;
@@ -874,6 +878,21 @@ add_def_A_elem(LocalVector& d,
 		////////////////////////////////////////////////////////////
 		
 		d(_OMEGA_, co) += (destructionOmega - productionOmega - crossDiffusionOmega) * volume;
+		
+		////////////////////////////////////////////////////////////
+		// SST sustaining terms
+		////////////////////////////////////////////////////////////
+
+		if(m_kAmbient > 0.0 || m_omegaAmbient > 0.0)
+		{
+			number airWeight = 1.0;
+
+			if(m_imVolumeFractionSCV.data_given())
+				airWeight -= solid_indicator(m_imVolumeFractionSCV[ip]);
+
+			d(_K_, co) -= airWeight * m_betaStar * m_kAmbient * m_omegaAmbient * volume;
+			d(_OMEGA_, co) -= airWeight * beta * m_omegaAmbient * m_omegaAmbient * volume;
+		}
 		
 		////////////////////////////////////////////////////////////
 		// Turbulence penalty inside the dune
