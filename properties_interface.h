@@ -785,32 +785,34 @@ class Interface
 			const number absSL = SmoothAbs(SL, epsAbs);
 			const number absSR = SmoothAbs(SR, epsAbs);
 
-			const number diff = absSL - absSR;
-			const number root = sqrt(diff*diff + epsMax*epsMax);
-			const number S = 0.5*(absSL + absSR + root);
+			const number S = SmoothMax(absSL, absSR, epsMax);
+			
+			//const number diff = absSL - absSR;
+			//const number root = sqrt(diff*diff + epsMax*epsMax);
+			//const number S = 0.5*(absSL + absSR + root);
 
-			const number dS_dAbsSL = 0.5*(1.0 + diff/root);
-			const number dS_dAbsSR = 0.5*(1.0 - diff/root);
+			//const number dS_dAbsSL = 0.5*(1.0 + diff/root);
+			//const number dS_dAbsSR = 0.5*(1.0 - diff/root);
 
-			const number dAbsSL_dSL = SL/absSL;
-			const number dAbsSR_dSR = SR/absSR;
+			//const number dAbsSL_dSL = SL/absSL;
+			//const number dAbsSR_dSR = SR/absSR;
 
-			const number dSL_dUL = -2.0*WL;
-			const number dSR_dUR = -2.0*WR;
+			//const number dSL_dUL = -2.0*WL;
+			//const number dSR_dUR = -2.0*WR;
 
-			const number dS_dUL = dS_dAbsSL*dAbsSL_dSL*dSL_dUL;
-			const number dS_dUR = dS_dAbsSR*dAbsSR_dSR*dSR_dUR;
-			const number dS_dVn = dS_dAbsSL*dAbsSL_dSL + dS_dAbsSR*dAbsSR_dSR;
+			//const number dS_dUL = dS_dAbsSL*dAbsSL_dSL*dSL_dUL;
+			//const number dS_dUR = dS_dAbsSR*dAbsSR_dSR*dSR_dUR;
+			//const number dS_dVn = dS_dAbsSL*dAbsSL_dSL + dS_dAbsSR*dAbsSR_dSR;
 
-			const number jump = UR-UL;
+			//const number jump = UR-UL;
 
 			JacVL = 0.5*Vn;
 			JacVR = 0.5*Vn;
 
-			JacWL = 0.5*wSL + 0.5*S - 0.5*jump*dS_dUL;
-			JacWR = 0.5*wSR - 0.5*S - 0.5*jump*dS_dUR;
+			JacWL = 0.5*wSL + 0.5*S;// - 0.5*jump*dS_dUL;
+			JacWR = 0.5*wSR - 0.5*S;// - 0.5*jump*dS_dUR;
 
-			JacVn = 0.5*(UL+UR) - 0.5*jump*dS_dVn;
+			JacVn = 0.5*(UL+UR);// - 0.5*jump*dS_dVn;
 		}
 		void Roe_flux(number& Flux, number& DiffFlux, const number UL, const number UR, const number wSL, const number wSR, const number wFL, const number wFR, const number WL, const number WR, const number Vn, const number Wn)
 		{
