@@ -73,6 +73,404 @@ void computeElemBarycenter(MathVector<dim>& bary,int NumSh , const MathVector<di
 	bary/=NumSh;
 }
 
+////////////////////////////////////////////////////////////////////////////////
+// Nodal velocity-gradient reconstruction for SST turbulence
+////////////////////////////////////////////////////////////////////////////////
+
+template <typename TGridFunction>
+class NodalVelocityGradientFV1
+	: public StdUserData<
+		  NodalVelocityGradientFV1<TGridFunction>,
+		  MathMatrix<TGridFunction::dim, TGridFunction::dim>,
+		  TGridFunction::dim>,
+	  virtual public INewtonUpdate
+{
+	typedef typename TGridFunction::domain_type domain_type;
+	static const int dim = domain_type::dim;
+
+	typedef typename domain_type::grid_type grid_type;
+	typedef typename TGridFunction::template dim_traits<dim>::grid_base_object elem_type;
+	typedef typename TGridFunction::template dim_traits<dim>::const_iterator ElemIterator;
+	typedef typename TGridFunction::template traits<Vertex>::const_iterator VertexIterator;
+	typedef typename domain_type::position_accessor_type position_accessor_type;
+
+	typedef PeriodicAttachmentAccessor<Vertex, ANumber> aVertexNumber;
+
+private:
+	SmartPtr<TGridFunction> m_u;
+	SmartPtr<ApproximationSpace<domain_type> > m_spApproxSpace;
+
+	grid_type* m_grid;
+
+	// SCV volumes associated with each vertex
+	ANumber m_aVol;
+	aVertexNumber m_vol;
+
+	// Each tensor component is stored in a scalar attachment.
+	// This also permits component-wise MPI reductions.
+	ANumber m_aGrad[dim][dim];
+	aVertexNumber m_grad[dim][dim];
+
+public:
+	NodalVelocityGradientFV1(
+		SmartPtr<ApproximationSpace<domain_type> > approxSpace,
+		SmartPtr<TGridFunction> spGridFct)
+		: m_u(spGridFct),
+		  m_spApproxSpace(approxSpace),
+		  m_grid(NULL)
+	{
+		for(int d = 0; d < dim; ++d)
+		{
+			if(m_u->local_finite_element_id(d) !=
+			   LFEID(LFEID::LAGRANGE, dim, 1))
+			{
+				UG_THROW("NodalVelocityGradientFV1: Velocity must use Lagrange P1.");
+			}
+		}
+
+		domain_type& domain = *m_u->domain().get();
+		grid_type& grid = *domain.grid();
+
+		m_grid = &grid;
+
+		grid.template attach_to<Vertex>(m_aVol);
+		m_vol.access(grid, m_aVol);
+
+		for(int a = 0; a < dim; ++a)
+		{
+			for(int b = 0; b < dim; ++b)
+			{
+				grid.template attach_to<Vertex>(m_aGrad[a][b]);
+				m_grad[a][b].access(grid, m_aGrad[a][b]);
+			}
+		}
+
+		// Initialize attachments.
+		for(VertexIterator it = m_u->template begin<Vertex>();
+			it != m_u->template end<Vertex>(); ++it)
+		{
+			Vertex* vrt = *it;
+			m_vol[vrt] = 0.0;
+
+			for(int a = 0; a < dim; ++a)
+				for(int b = 0; b < dim; ++b)
+					m_grad[a][b][vrt] = 0.0;
+		}
+	}
+
+	virtual ~NodalVelocityGradientFV1() {}
+	
+	////////////////////////////////////////////////////////////////
+	// Interpolate the recovered tensor at FV1 integration points
+	////////////////////////////////////////////////////////////////
+
+	template <int refDim>
+	void evaluate(
+		MathMatrix<dim, dim> vValue[],
+		const MathVector<dim> vGlobIP[],
+		number time,
+		int si,
+		GridObject* elem,
+		const MathVector<dim> vCornerCoords[],
+		const MathVector<refDim> vLocIP[],
+		const size_t nip,
+		LocalVector* u,
+		const MathMatrix<refDim, dim>* vJT = NULL) const
+	{
+		UG_ASSERT(
+			dynamic_cast<elem_type*>(elem) != NULL,
+			"NodalVelocityGradientFV1: Unsupported element type.");
+
+		elem_type* element = static_cast<elem_type*>(elem);
+
+		const ReferenceObjectID roid =
+			elem->reference_object_id();
+
+		const size_t numVertices = element->num_vertices();
+
+		const LocalShapeFunctionSet<refDim>& trialSpace =
+			LocalFiniteElementProvider::get<refDim>(
+				roid, LFEID(LFEID::LAGRANGE, refDim, 1));
+
+		std::vector<number> shapes;
+
+		for(size_t ip = 0; ip < nip; ++ip)
+		{
+			MatSet(vValue[ip], 0.0);
+
+			trialSpace.shapes(shapes, vLocIP[ip]);
+
+			for(size_t sh = 0; sh < numVertices; ++sh)
+			{
+				Vertex* vrt = element->vertex(sh);
+
+				for(int a = 0; a < dim; ++a)
+				{
+					for(int b = 0; b < dim; ++b)
+					{
+						vValue[ip](a,b) +=
+							shapes[sh] * m_grad[a][b][vrt];
+					}
+				}
+			}
+		}
+	}
+
+	////////////////////////////////////////////////////////////////
+	// Reconstruct the nodal velocity-gradient tensor
+	////////////////////////////////////////////////////////////////
+
+	void update()
+	{
+		UG_LOG("Updating nodal velocity Gradient ... \n");
+		domain_type& domain = *m_u->domain().get();
+
+		const position_accessor_type& posAcc =
+			domain.position_accessor();
+
+		DimFV1Geometry<dim> geo;
+
+		std::vector<DoFIndex> multInd;
+
+		MathVector<dim>
+			coCoord[domain_traits<dim>::MaxNumVerticesOfElem];
+
+		Vertex*
+			vVrt[domain_traits<dim>::MaxNumVerticesOfElem];
+
+		// Reset nodal accumulations.
+		for(VertexIterator it = m_u->template begin<Vertex>();
+			it != m_u->template end<Vertex>(); ++it)
+		{
+			Vertex* vrt = *it;
+			m_vol[vrt] = 0.0;
+
+			for(int a = 0; a < dim; ++a)
+				for(int b = 0; b < dim; ++b)
+					m_grad[a][b][vrt] = 0.0;
+		}
+
+		////////////////////////////////////////////////////////////
+		// Accumulate SCV-volume-weighted velocity gradients
+		////////////////////////////////////////////////////////////
+
+		for(int si = 0;
+			si < domain.subset_handler()->num_subsets(); ++si)
+		{
+			ElemIterator iter =
+				m_u->template begin<elem_type>(si);
+
+			ElemIterator iterEnd =
+				m_u->template end<elem_type>(si);
+
+			for(; iter != iterEnd; ++iter)
+			{
+				elem_type* elem = *iter;
+
+				const size_t numVertices = elem->num_vertices();
+
+				for(size_t i = 0; i < numVertices; ++i)
+				{
+					vVrt[i] = elem->vertex(i);
+					coCoord[i] = posAcc[vVrt[i]];
+				}
+
+				geo.update(
+					elem, &coCoord[0],
+					domain.subset_handler().get());
+
+				// Read element velocity DoFs once.
+				number vel[dim][domain_traits<dim>::MaxNumVerticesOfElem];
+
+				for(size_t sh = 0; sh < numVertices; ++sh)
+				{
+					for(int a = 0; a < dim; ++a)
+					{
+						multInd.clear();
+						m_u->dof_indices(vVrt[sh], a, multInd);
+
+						if(multInd.size() != 1)
+							UG_THROW("NodalVelocityGradientFV1: Expected one "
+									 "velocity DoF per vertex and component.");
+
+						vel[a][sh] = DoFRef(*m_u, multInd[0]);
+					}
+				}
+
+				for(size_t i = 0; i < numVertices; ++i)
+				{
+					const number scvVol = geo.scv(i).volume();
+
+					m_vol[vVrt[i]] += scvVol;
+
+					MathMatrix<dim, dim> gradU;
+					MatSet(gradU, 0.0);
+
+					// gradU(a,b) = partial u_a / partial x_b
+					for(size_t sh = 0; sh < numVertices; ++sh)
+					{
+						for(int a = 0; a < dim; ++a)
+						{
+							for(int b = 0; b < dim; ++b)
+							{
+								gradU(a,b) +=
+									vel[a][sh] *
+									geo.scv(i).global_grad(sh)[b];
+							}
+						}
+					}
+
+					// Accumulate tensor components.
+					for(int a = 0; a < dim; ++a)
+					{
+						for(int b = 0; b < dim; ++b)
+						{
+							m_grad[a][b][vVrt[i]] +=
+								gradU(a,b) * scvVol;
+						}
+					}
+				}
+			}
+		}
+
+		////////////////////////////////////////////////////////////
+		// MPI reduction of nodal accumulations
+		////////////////////////////////////////////////////////////
+
+#ifdef UG_PARALLEL
+		AttachmentAllReduce<Vertex>(
+			*m_grid, m_aVol, PCL_RO_SUM);
+
+		for(int a = 0; a < dim; ++a)
+		{
+			for(int b = 0; b < dim; ++b)
+			{
+				AttachmentAllReduce<Vertex>(
+					*m_grid, m_aGrad[a][b], PCL_RO_SUM);
+			}
+		}
+#endif
+
+		////////////////////////////////////////////////////////////
+		// Normalize by accumulated vertex-control-volume size
+		////////////////////////////////////////////////////////////
+
+		PeriodicBoundaryManager* pbm =
+			m_grid->periodic_boundary_manager();
+
+		for(int si = 0;
+			si < domain.subset_handler()->num_subsets(); ++si)
+		{
+			VertexIterator iter =
+				m_u->template begin<Vertex>(si);
+
+			VertexIterator iterEnd =
+				m_u->template end<Vertex>(si);
+
+			for(; iter != iterEnd; ++iter)
+			{
+				Vertex* vrt = *iter;
+
+				if(pbm && pbm->is_slave(vrt))
+					continue;
+
+				const number volume = m_vol[vrt];
+
+				if(volume <= 0.0)
+					continue;
+
+				for(int a = 0; a < dim; ++a)
+				{
+					for(int b = 0; b < dim; ++b)
+					{
+						m_grad[a][b][vrt] /= volume;
+					}
+				}
+			}
+		}
+	}
+
+
+	////////////////////////////////////////////////////////////////
+	// UG4 user-data interface
+	////////////////////////////////////////////////////////////////
+
+	virtual void operator()(
+		MathMatrix<dim, dim>& value,
+		const MathVector<dim>& globIP,
+		number time,
+		int si) const
+	{
+		UG_THROW("NodalVelocityGradientFV1: Element required.");
+	}
+
+	virtual void operator()(
+		MathMatrix<dim, dim> vValue[],
+		const MathVector<dim> vGlobIP[],
+		number time,
+		int si,
+		const size_t nip) const
+	{
+		UG_THROW("NodalVelocityGradientFV1: Element required.");
+	}
+
+	virtual void compute(
+		LocalVector* u,
+		GridObject* elem,
+		const MathVector<dim> vCornerCoords[],
+		bool bDeriv = false)
+	{
+		const int si = this->subset();
+
+		for(size_t s = 0; s < this->num_series(); ++s)
+		{
+			evaluate<dim>(
+				this->values(s),
+				this->ips(s),
+				this->time(s),
+				si,
+				elem,
+				vCornerCoords,
+				this->template local_ips<dim>(s),
+				this->num_ip(s),
+				u);
+		}
+	}
+
+	virtual void compute(
+		LocalVectorTimeSeries* u,
+		GridObject* elem,
+		const MathVector<dim> vCornerCoords[],
+		bool bDeriv = false)
+	{
+		const int si = this->subset();
+
+		for(size_t s = 0; s < this->num_series(); ++s)
+		{
+			evaluate<dim>(
+				this->values(s),
+				this->ips(s),
+				this->time(s),
+				si,
+				elem,
+				vCornerCoords,
+				this->template local_ips<dim>(s),
+				this->num_ip(s),
+				&(u->solution(this->time_point(s))));
+		}
+	}
+
+	virtual bool continuous() const
+	{
+		return true;
+	}
+
+	virtual bool requires_grid_fct() const
+	{
+		return true;
+	}
+};
+
 /**
 concept derived from grid_function_user_data.h
  */

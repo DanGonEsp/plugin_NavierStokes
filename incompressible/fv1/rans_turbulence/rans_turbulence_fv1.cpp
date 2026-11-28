@@ -585,7 +585,7 @@ add_jac_A_elem(LocalMatrix& J,
 		{
 			if(omegaActive) J(_OMEGA_, co, _OMEGA_, co) += std::max(crossCoeff, 0.0) * volume;
 		}
-		else
+		else if(m_crossDiffusionLinearization == 2)
 		{
 			const number crossFactor = 2.0 * (1.0 - F1) * m_sigmaOmega2;
 			for(size_t sh = 0; sh < scv.num_sh(); ++sh)
@@ -594,6 +594,49 @@ add_jac_A_elem(LocalMatrix& J,
 				J(_OMEGA_, co, _OMEGA_, sh) -= crossFactor * VecDot(gradK, scv.global_grad(sh)) * volume / omega;
 			}
 			if(omegaActive) J(_OMEGA_, co, _OMEGA_, co) += crossCoeff * volume;
+		}
+		////////////////////////////////////////////////////////////////
+		// Mode 3: Stabilized omega-gradient linearization
+		//
+		// Preserve the positive diagonal denominator derivative
+		// from mode 1.
+		//
+		// Add only nonpositive off-diagonal coefficients from
+		// the derivative through grad(omega).
+		//
+		// Compensate on the diagonal to preserve zero row sum.
+		////////////////////////////////////////////////////////////////
+		else if(m_crossDiffusionLinearization == 3)
+		{
+			if(omegaActive)
+			{
+				// Positive denominator contribution (mode 1).
+				J(_OMEGA_, co, _OMEGA_, co) += std::max(crossCoeff, 0.0) * volume;
+
+				// Cross-diffusion coefficient.
+				const number crossFactor = 2.0 * (1.0 - F1) * m_sigmaOmega2;
+
+				number diagonalCorrection = 0.0;
+
+				for(size_t sh = 0; sh < scv.num_sh(); ++sh)
+				{
+					if(sh == co)
+						continue;
+
+					// Exact frozen-F1 gradient derivative.
+					const number gradCoeff = -crossFactor * VecDot(gradK, scv.global_grad(sh)) * volume / omega;
+
+					// Keep only nonpositive off-diagonal entries.
+					const number stableCoeff = std::min(gradCoeff, 0.0);
+
+					J(_OMEGA_, co, _OMEGA_, sh) += stableCoeff;
+
+					// Compensate on diagonal.
+					diagonalCorrection -= stableCoeff;
+				}
+
+				J(_OMEGA_, co, _OMEGA_, co) += diagonalCorrection;
+			}
 		}
 		
 		////////////////////////////////////////////////////////////

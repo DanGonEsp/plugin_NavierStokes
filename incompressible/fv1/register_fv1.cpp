@@ -47,7 +47,9 @@
 #include "wall_interface_distance.h"
 #include "pressure_jump.h"
 #include "turbulent_viscosity_fv1.h"
-#include "rans_turbulence_fv1.h"
+#include "rans_turbulence/rans_turbulence_fv1.h"
+#include "rans_turbulence/wall_interface_distance.h"
+#include "rans_turbulence/bnd/rans_turbulence_outflow_fv1.h"
 
 #include "lib_disc/function_spaces/grid_function.h"
 
@@ -169,6 +171,19 @@ static void DomainAlgebra(Registry& reg, string grp)
         .set_construct_as_smart_pointer(true);
         reg.add_class_to_group(name, "NodalPressureGradient", tag);
     }
+	// NodalVelocityGradientFV1
+	{
+		string name = string("NodalVelocityGradientFV1").append(suffix);
+
+		typedef NodalVelocityGradientFV1<TFct> T;
+		typedef CplUserData<MathMatrix<dim, dim>, dim> TBase;
+		typedef INewtonUpdate TBase2;
+		reg.add_class_<T, TBase, TBase2>(name, grp)
+			.template add_constructor<void (*)(SmartPtr<ApproximationSpace<TDomain> >,SmartPtr<TFct>)>("Approximation space, grid function")
+			.add_method("update", &T::update)
+			.set_construct_as_smart_pointer(true);
+		reg.add_class_to_group(name, "NodalVelocityGradientFV1", tag);
+	}
     // ShearStressFV1
     {
         string name = string("ShearStressFV1").append(suffix);
@@ -479,6 +494,27 @@ static void Domain(Registry& reg, string grp)
 			.set_construct_as_smart_pointer(true);
 
 		reg.add_class_to_group(name, "RANSTurbulenceFV1", tag);
+	}
+	// RANS turbulence outflow FV1
+	{
+		typedef RANSTurbulenceOutflowFV1<TDomain> T;
+		typedef IElemDisc<TDomain> TBase;
+
+		string name =
+			string("RANSTurbulenceOutflowFV1").append(suffix);
+
+		reg.add_class_<T, TBase>(name, grp)
+			.template add_constructor<
+				void (*)(
+					const std::vector<std::string>&,
+					const std::vector<std::string>&)
+			>("Functions#Subset(s)")
+			.add_method("add", &T::add)
+			.add_method("set_velocity", &T::set_velocity)
+			.set_construct_as_smart_pointer(true);
+
+		reg.add_class_to_group(
+			name, "RANSTurbulenceOutflowFV1", tag);
 	}
 
 

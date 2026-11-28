@@ -15,7 +15,7 @@
 #include "lib_disc/spatial_disc/user_data/data_import.h"
 #include "lib_disc/spatial_disc/user_data/data_export.h"
 
-#include "../../upwind_interface.h"
+#include "../../../upwind_interface.h"
 
 namespace ug{
 namespace NavierStokes{
@@ -94,7 +94,8 @@ public:
 	void set_linearize_velocity_gradient_scvf(bool enabled){m_imVelocityGradientSCVF.set_comp_lin_defect(enabled);}
 	void set_cross_diffusion_linearization(int mode)
 	{
-		if(mode < 0 || mode > 2) UG_THROW("RANSTurbulenceFV1: Cross-diffusion mode must be 0, 1, or 2.");m_crossDiffusionLinearization = mode;
+		if(mode < 0 || mode > 3)
+			UG_THROW("RANSTurbulenceFV1: Cross-diffusion mode must be 0, 1, 2, or 3.");
 	}
 	void set_linearize_exported_viscosity(bool enabled) {m_linearizeExportedViscosity = enabled;}
 	void set_f1_regularization_length(number length)
