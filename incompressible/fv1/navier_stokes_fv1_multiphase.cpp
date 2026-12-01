@@ -3737,6 +3737,7 @@ ex_nodal_velocity(MathVector<dim> vValue[],
 		//  Loop dimensions
 			for(int d = 0; d < dim; ++d)
 			{
+				vValue[ip][d] = 0.0;
 			//	Loop the shape functions
 				for(size_t sh = 0; sh < numSH; ++sh)
 				{
@@ -3774,6 +3775,8 @@ ex_div_velocity(MathVector<dim> vValue[],
 {
 //     Only first order implemented
     UG_ASSERT((TFVGeom::order == 1), "Only first order implemented.");
+	
+	if(nip == 0) return;
     
     if(bDeriv)
     {
@@ -3817,24 +3820,27 @@ ex_div_velocity(MathVector<dim> vValue[],
 
     //    interpolate velocity at ip with standard lagrange interpolation
         
-		MathVector<dim> StdVel[numSCVF];
-		MathVector<dim> StdVel_ip[numSCVF];
-		MathVector<dim> StdMomentum[numSCVF];
-		MathVector<dim> StdCharacteristicVel[numSCVF];
-		MathVector<dim> Flux[numSCVF];
-		MathVector<dim> Vel_ip[numSCVF];
-		number Gamma[numSh];
-		number Rho_up[numSCVF];
-		number Rho_do[numSCVF];
-		number ConvRatio[numSCVF];
-		number Ps[numSh];
-		number DPs[numSh];
+		MathVector<dim> StdVel[numSCVF] = {0.0};
+		MathVector<dim> StdVel_ip[numSCVF] = {0.0};
+		MathVector<dim> StdMomentum[numSCVF] = {0.0};
+		MathVector<dim> conv_flux_grad[numSCVF] = {0.0};
+		
+		number Gamma[numSh] = {0};
+		number Rho_up[numSCVF] = {0};
+		number Rho_do[numSCVF] = {0};
+		number ConvRatio[numSCVF] = {0};
+		number Ps[numSh] = {0};
+		number DPs[numSh] = {0};
+		
 		int ShockCase[numSCVF];
 		bool cut_elem = false;
 		bool boolInside = false;
 		LocalVector* u_aux = const_cast<LocalVector*>(&u);
 		
-		std_vel(  u,  geo, StdVel, StdVel_ip, StdMomentum,m_imDensitySCVF, m_imDensitySCV, m_imKinViscositySCV,Rho_up,Rho_do,ConvRatio);
+		std_vel( u, geo, StdVel, StdVel_ip, StdMomentum, m_imDensitySCVF, m_imDensitySCV_A, m_imKinViscositySCV, Rho_up, Rho_do, ConvRatio);
+
+		vol_flux_grad(u, geo, conv_flux_grad);
+		
         if(Inter->ParticleGradientForce())
 		{
 			if( m_imAverageGammaSCV.data_given())
@@ -3855,14 +3861,14 @@ ex_div_velocity(MathVector<dim> vValue[],
 			{
 				vel_grad(  u,  geo,  Gamma);
 			}
-			Inter->vPs( Ps, DPs, Gamma, u, _C_, numSh, true);
+			Inter->vPs(Ps, DPs, Gamma, u, _C_, numSh, bDeriv);
 		}
 		
         
     //    compute stabilized velocities and shapes for continuity equation
         // \todo: (optional) Here we can skip the computation of shapes, implement?
 
-		m_spStab->update(&geo, *pSol, StdVel_ip, m_bStokes, m_imKinViscosity, m_imKinViscositySCV, m_imDensitySCVF, m_imDensitySCVF_old, m_imDensitySCV, m_imDensitySCV_old, Ps, StdCharacteristicVel, m_imRelativeVelocitySCVF, m_imSourceSCVF, m_imSourceSCV, m_imPressureGradientSCVF, pOldSol, dt, NULL, NULL, false);
+		m_spStab->update(&geo, *pSol, StdVel_ip, m_bStokes, m_imKinViscosity, m_imKinViscositySCV, m_imDensitySCVF, m_imDensitySCVF_old, m_imDensitySCV_A, m_imDensitySCV_old, Ps, conv_flux_grad, m_imRelativeVelocitySCVF, m_imSourceSCVF, m_imSourceSCV, m_imPressureGradientSCVF, pOldSol, dt, NULL, NULL, false);
         
         
         //    get a const (!!) reference to the stabilization
@@ -3918,93 +3924,11 @@ ex_div_velocity(MathVector<dim> vValue[],
         }
     }
 //     general case
-    else
-    {
-        std::vector<number> vViscosity(nip);
-        LocalVector* uu = const_cast<LocalVector*>(&u);
-        (*m_imKinViscosity.user_data())(&vViscosity[0], vGlobIP, time, si, elem, vCornerCoords, vLocIP, nip, uu, NULL);
-
-        
-        const number D = ElementDiameter<GridObject, TDomain>(*elem, *this->domain());
-
-    //    get trial space
-        LagrangeP1<ref_elem_type>& rTrialSpace = Provider<LagrangeP1<ref_elem_type> >::get();
-
-    //    storage for shape function at ip
-        number vLocShape[numSh];
-
-    //    Reference Mapping
-        MathMatrix<dim, refDim> JTInv;
-        ReferenceMapping<ref_elem_type, dim> mapping(vCornerCoords);
-
-    //    loop ips
-        for(size_t ip = 0; ip < nip; ++ip)
-        {
-        //    evaluate at shapes at ip
-            rTrialSpace.shapes(vLocShape, vLocIP[ip]);
-            
-            number MaxShape = 0.0;
-            size_t node_id = 0;
-            MathVector<dim> stdVel(0.0);
-            bool boolShape = false;
-            
-            if (!m_bStokes)
-            {
-                for(size_t sh = 0; sh < numSh; ++sh)
-                {
-                    
-                    if(vLocShape[sh] > MaxShape)
-                    {
-                        node_id = sh;
-                        MaxShape = vLocShape[sh];
-                        boolShape = true;
-                    }
-                    for(int d = 0; d < dim; ++d)
-                        stdVel[d] += u(d, sh) * vLocShape[sh];
-                    
-
-                }
-
-            }
-            const number ViscScale = vViscosity[ip]/pow(D,2);
-            const number ConvScale = VecLength(stdVel)/D;
-            number inv_scale = ViscScale;
-            if (boolShape) inv_scale += ConvScale;
-
-        //  Loop dimensions
-            for(int d = 0; d < dim; ++d)
-            {
-            //    Loop the shape functions
-                vValue[ip][d] = 0.0;
-                for(size_t sh = 0; sh < numSh; ++sh)
-                {
-                //    Inerpolate the value
-                    vValue[ip][d] += (ViscScale / inv_scale) * u(d, sh) * vLocShape[sh];
-        
-                    if(bDeriv)
-                        vvvDeriv[ip][d][sh] += (ViscScale / inv_scale) * vLocShape[sh];
-                }
-                
-                if ( boolShape)
-                {
-                //    Inerpolate the value
-                    vValue[ip][d] += (ConvScale / inv_scale) * u(d, node_id) ;
-        
-                    if(bDeriv)
-                        vvvDeriv[ip][d][node_id] += (ConvScale / inv_scale) ;
-                }
-
-            }
-            
-            if(bDeriv)
-            {
-                for(size_t sh = 0; sh < numSh; ++sh)
-                {
-                    VecSet(vvvDeriv[ip][_P_][sh],0.0);
-                }
-            }
-        }
-    }
+	// General integration points:
+	else
+	{
+		ex_nodal_velocity<TElem, TFVGeom>( vValue, vGlobIP, time, si, u, elem, vCornerCoords, vLocIP, nip, bDeriv, vvvDeriv);
+	}
 };
 //	computes the gradient of the velocity for the export parameter
 template<typename TDomain>
@@ -5033,8 +4957,8 @@ ex_nodal_mix_viscosity(number vValue[],
 	 {
 		 number sensitivity[numSH] = {};
 
-		 // SCV: nodal viscosity for every averaging mode.
-		 if(atSCV)
+		 // SCV: preserve nodal viscosity for mode 2.
+		 if(atSCV && m_viscosity_averaging == 2)
 		 {
 			 const size_t co = geo.scv(ip).node_id();
 			 vValue[ip] = Ms[co];
@@ -5344,8 +5268,8 @@ ex_nodal_mu_i_viscosity(number vValue[],
 			}
 		}
 	}
-	// FV1M SCV integration points.
-	else if(vLocIP == geo.scv_local_ips())
+	// Preserve nodal SCV evaluation for mode 2.
+	else if(vLocIP == geo.scv_local_ips() && m_viscosity_averaging == 2)
 	{
 		for(size_t ip = 0; ip < geo.num_scv(); ++ip)
 		{
@@ -5413,7 +5337,7 @@ ex_nodal_mu_i_viscosity(number vValue[],
 		{
 			number weights[numSH] = {};
 
-			if(vLocIP == geo.scv_local_ips())
+			if(vLocIP == geo.scv_local_ips() && m_viscosity_averaging == 2)
 			{
 				weights[geo.scv(ip).node_id()] = 1.0;
 			}

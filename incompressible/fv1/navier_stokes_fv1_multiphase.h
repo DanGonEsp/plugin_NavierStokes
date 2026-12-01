@@ -927,11 +927,7 @@ class NavierStokesFV1M
 
 		void update() override
 		{
-			m_viscosityAlpha = std::max(
-				0.0,
-				1.0 - static_cast<number>(m_viscosityIteration)
-					  / m_viscositySteps);
-
+			m_viscosityAlpha = std::max( 0.0, 1.0 - static_cast<number>(m_viscosityIteration) / m_viscositySteps);
 			++m_viscosityIteration;
 
 			UG_LOG("Viscosity continuation: iteration = " << m_viscosityIteration

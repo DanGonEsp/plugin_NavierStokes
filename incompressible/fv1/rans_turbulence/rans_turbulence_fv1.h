@@ -55,6 +55,16 @@ public:
 	#ifdef UG_FOR_LUA
 	void set_wall_distance(const char* luaFctName);
 	#endif
+	
+	/// Wall function
+	void set_wall_function( bool enabled, number kappa, number roughness)
+	{
+		UG_COND_THROW( enabled && (!std::isfinite(kappa) || kappa <= 0.0 || !std::isfinite(roughness) || roughness <= 0.0),
+			"RANSTurbulenceFV1: Invalid wall-function parameters.");
+		m_wallFunction = enabled;
+		m_wallKappa = kappa;
+		m_wallRoughness = roughness;
+	}
 
 	/// Set velocity field
 	void set_velocity(SmartPtr<CplUserData<MathVector<dim>, dim> > data);
@@ -63,6 +73,9 @@ public:
 	/// Set velocity gradient
 	void set_velocity_gradient(SmartPtr<CplUserData<MathMatrix<dim, dim>, dim> > data);
 	void set_velocity_gradient(const MathMatrix<dim, dim>& velocityGradient);
+	#ifdef UG_FOR_LUA
+	void set_velocity_gradient(const char* luaFctName);
+	#endif
 
 	/// Set molecular kinematic viscosity
 	void set_kinematic_viscosity(SmartPtr<CplUserData<number, dim> > data);
@@ -206,10 +219,36 @@ public:
 	template <typename TElem, typename TFVGeom>
 	void ex_specific_dissipation_rate(number vValue[], const MathVector<dim> vGlobIP[], number time, int si, const LocalVector& u, GridObject* elem, const MathVector<dim> vCornerCoords[], const MathVector<TFVGeom::dim> vLocIP[], const size_t nip, bool bDeriv, std::vector<std::vector<number> > vvvDeriv[]);
 	
+	template <typename TElem, typename TFVGeom, int TDiagnostic>
+	void ex_sst_diagnostic( number vValue[], const MathVector<dim> vGlobIP[], number time, int si, const LocalVector& u, GridObject* elem, const MathVector<dim> vCornerCoords[], const MathVector<TFVGeom::dim> vLocIP[], const size_t nip, bool bDeriv,
+		std::vector<std::vector<number> > vvvDeriv[]);
+	
 	number evaluate_turbulent_kinematic_viscosity(number k, number omega, const MathMatrix<dim, dim>& gradU, number nu, number wallDistance) const;
 	
 	/// Return turbulent kinematic viscosity
 	SmartPtr<CplUserData<number, dim> > turbulent_kinematic_viscosity() {return m_exTurbulentKinViscosity;}
+	
+	enum SSTDiagnostic
+	{
+		SST_F1,
+		SST_F2,
+		SST_CDKW,
+		SST_CROSS_DIFF,
+		SST_PK,
+		SST_DK,
+		SST_POMEGA,
+		SST_DOMEGA,
+		SST_NUM_DIAGNOSTICS
+	};
+	
+	SmartPtr<CplUserData<number, dim> >
+	sst_diagnostic(int diagnostic)
+	{
+		if(diagnostic < 0 || diagnostic >= SST_NUM_DIAGNOSTICS)
+			UG_THROW("RANSTurbulenceFV1: Invalid SST diagnostic.");
+
+		return m_exSSTDiagnostic[diagnostic];
+	}
 
 protected:
 	
@@ -223,6 +262,8 @@ protected:
 	number solid_indicator(number volumeFraction) const;
 	
 	number strain_rate_magnitude( const MathMatrix<dim, dim>& gradU) const;
+	
+	number effective_strain_rate( number strainMag, number k, number wallDistance) const;
 
 	number vorticity_magnitude( const MathMatrix<dim, dim>& gradU) const;
 	
@@ -260,7 +301,8 @@ protected:
 	SmartPtr<DataExport<number, dim> > m_exK;
 	/// Export of omega
 	SmartPtr<DataExport<number, dim> > m_exOmega;
-	
+	/// Exports for internal SST diagnostics
+	SmartPtr<DataExport<number, dim> > m_exSSTDiagnostic[SST_NUM_DIAGNOSTICS];
 	
 	
 	/// Velocity field u
@@ -305,6 +347,11 @@ protected:
 	number m_lambdaOmega = 0.0;
 	number m_kTarget = 0.0;
 	number m_omegaTarget = 1.0;
+	
+	// Atmospheric wall-function treatment.
+	bool m_wallFunction = false;
+	number m_wallKappa = 0.4;
+	number m_wallRoughness = 0.0;
 	
 	bool m_linearizeTurbulentViscosity = true;
 	bool m_linearizeDestructionCoupling = true;
