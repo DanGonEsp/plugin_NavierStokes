@@ -466,6 +466,9 @@ static void Domain(Registry& reg, string grp)
 			.add_method("set_velocity",static_cast<void (T::*)(const std::vector<number>&)>(&T::set_velocity),"", "Velocity")
 			.add_method("set_velocity_gradient",static_cast<void (T::*)(SmartPtr<CplUserData<MathMatrix<dim, dim>, dim>>)>(&T::set_velocity_gradient),"", "VelocityGradient")
 			.add_method("set_velocity_gradient", static_cast<void (T::*)(const MathMatrix<dim, dim>&)>(&T::set_velocity_gradient), "", "VelocityGradient")
+			#ifdef UG_FOR_LUA
+			.add_method("set_velocity_gradient",static_cast<void (T::*)(const char*)>(&T::set_velocity_gradient),"", "VelocityGradient")
+			#endif
 			.add_method("set_kinematic_viscosity",static_cast<void (T::*)(SmartPtr<CplUserData<number, dim> >)>(&T::set_kinematic_viscosity),"", "KinematicViscosity")
 			.add_method("set_kinematic_viscosity",static_cast<void (T::*)(number)>(&T::set_kinematic_viscosity),"", "KinematicViscosity")
 			.add_method("set_wall_distance",static_cast<void (T::*)(SmartPtr<CplUserData<number, dim> >)>(&T::set_wall_distance),"", "WallDistance")
@@ -474,6 +477,7 @@ static void Domain(Registry& reg, string grp)
 				static_cast<void (T::*)(const char*)>(&T::set_wall_distance),
 				"", "WallDistance")
 			#endif
+			.add_method("set_wall_function",&T::set_wall_function)
 			.add_method("set_upwind",static_cast<void (T::*)(const std::string&)>(&T::set_upwind),"", "Upwind")
 			.add_method("set_linearize_turbulent_viscosity", &T::set_linearize_turbulent_viscosity)
 			.add_method("set_linearize_velocity_gradient_scv", &T::set_linearize_velocity_gradient_scv)
@@ -488,9 +492,11 @@ static void Domain(Registry& reg, string grp)
 			.add_method("set_sustaining_terms", &T::set_sustaining_terms)
 			.add_method("set_turbulence_penalty", &T::set_turbulence_penalty)
 			.add_method("set_full_stress_production", &T::set_full_stress_production)
+			.add_method("set_omega_reaction_integration", &T::set_omega_reaction_integration)
 			.add_method("turbulent_kinetic_energy",static_cast<SmartPtr<CplUserData<number, dim> > (T::*)()>(&T::turbulent_kinetic_energy))
 			.add_method("specific_dissipation_rate",static_cast<SmartPtr<CplUserData<number, dim> > (T::*)()>(&T::specific_dissipation_rate))
 			.add_method("turbulent_kinematic_viscosity", static_cast<SmartPtr<CplUserData<number, dim> > (T::*)()>(&T::turbulent_kinematic_viscosity))
+			.add_method("sst_diagnostic", &T::sst_diagnostic)
 			.set_construct_as_smart_pointer(true);
 
 		reg.add_class_to_group(name, "RANSTurbulenceFV1", tag);

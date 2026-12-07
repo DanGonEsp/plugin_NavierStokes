@@ -141,6 +141,10 @@ public:
 		m_kAmbient = kAmbient;
 		m_omegaAmbient = omegaAmbient;
 	}
+	void set_omega_reaction_integration(bool enable)
+	{
+		m_omegaReactionIntegration = enable;
+	}
 	
 
 	/// Return selected turbulence model
@@ -281,6 +285,7 @@ protected:
 	
 	void turbulent_viscosity_derivatives( number& dNuT_dK,number& dNuT_dOmega,number k,number omega,number strainMag,number F2, number nu,number wallDist) const;
 	
+	template <typename TElem, typename TFVGeom> number omega_reaction_weight( const TFVGeom& geo, size_t ip) const;
 	
 	template <typename TElem, typename TFVGeom>
 	void lin_def_velocity_convection(const LocalVector& u, std::vector<std::vector<MathVector<dim> > > vvvLinDef[], const size_t nip);
@@ -360,6 +365,7 @@ protected:
 	int m_crossDiffusionLinearization = 0; // 0: sink split; 1: positive denominator derivative; 2: frozen-F1 derivative
 	bool m_linearizeExportedViscosity = false;
 	bool m_fullStressProduction = false;
+	bool m_omegaReactionIntegration = false;
 	
 
 private:
