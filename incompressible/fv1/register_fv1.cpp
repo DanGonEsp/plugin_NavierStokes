@@ -44,7 +44,6 @@
 #include "stabilization_multiphase.h"
 #include "nodal_pressure_grad.h"
 #include "shear_stress.h"
-#include "wall_interface_distance.h"
 #include "pressure_jump.h"
 #include "turbulent_viscosity_fv1.h"
 #include "rans_turbulence/rans_turbulence_fv1.h"
@@ -181,6 +180,7 @@ static void DomainAlgebra(Registry& reg, string grp)
 		reg.add_class_<T, TBase, TBase2>(name, grp)
 			.template add_constructor<void (*)(SmartPtr<ApproximationSpace<TDomain> >,SmartPtr<TFct>)>("Approximation space, grid function")
 			.add_method("update", &T::update)
+			.add_method("set_log_wall_correction", &T::set_log_wall_correction)
 			.set_construct_as_smart_pointer(true);
 		reg.add_class_to_group(name, "NodalVelocityGradientFV1", tag);
 	}
@@ -477,7 +477,6 @@ static void Domain(Registry& reg, string grp)
 				static_cast<void (T::*)(const char*)>(&T::set_wall_distance),
 				"", "WallDistance")
 			#endif
-			.add_method("set_wall_function",&T::set_wall_function)
 			.add_method("set_upwind",static_cast<void (T::*)(const std::string&)>(&T::set_upwind),"", "Upwind")
 			.add_method("set_linearize_turbulent_viscosity", &T::set_linearize_turbulent_viscosity)
 			.add_method("set_linearize_velocity_gradient_scv", &T::set_linearize_velocity_gradient_scv)
@@ -521,6 +520,18 @@ static void Domain(Registry& reg, string grp)
 
 		reg.add_class_to_group(
 			name, "RANSTurbulenceOutflowFV1", tag);
+	}
+	// Logarithmic viscosity correction for momentum wall function
+	{
+		string name = string("LogarithmicViscosityCorrectionFV1").append(suffix);
+
+		typedef LogarithmicViscosityCorrectionFV1<dim> T;
+		typedef CplUserData<number, dim> TBase;
+
+		reg.add_class_<T, TBase>(name, grp)
+			.template add_constructor<void (*)( SmartPtr<CplUserData<number, dim> >,number,number)>("Wall distance, roughness, offset")
+			.set_construct_as_smart_pointer(true);
+		reg.add_class_to_group(name,"LogarithmicViscosityCorrectionFV1",tag);
 	}
 
 

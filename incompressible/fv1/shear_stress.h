@@ -48,6 +48,13 @@
 #include "../../properties_interface.h"
 #include "common/math/ugmath.h"
 
+#include <cmath>
+#include <algorithm>
+#include <vector>
+#include "lib_disc/reference_element/reference_element.h"
+#include "lib_disc/reference_element/reference_mapping_provider.h"
+#include "lib_disc/spatial_disc/user_data/std_user_data.h"
+
 #include "lib_disc/function_spaces/approximation_space.h"
 #include "lib_grid/multi_grid.h"
 
@@ -110,6 +117,18 @@ private:
 	// This also permits component-wise MPI reductions.
 	ANumber m_aGrad[dim][dim];
 	aVertexNumber m_grad[dim][dim];
+	
+	// Reconstructed gradient of the logarithmic distance.
+	ANumber m_aLogGrad[dim];
+	aVertexNumber m_logGrad[dim];
+	
+	// Logarithmic wall-gradient reconstruction.
+	SmartPtr<CplUserData<number, dim> > m_spWallDistance;
+
+	bool m_logWallCorrection;
+	number m_wallRoughness;
+	number m_wallOffset;
+
 
 public:
 	NodalVelocityGradientFV1(
@@ -117,7 +136,10 @@ public:
 		SmartPtr<TGridFunction> spGridFct)
 		: m_u(spGridFct),
 		  m_spApproxSpace(approxSpace),
-		  m_grid(NULL)
+		  m_grid(NULL),
+		  m_logWallCorrection(false),
+		  m_wallRoughness(0.0),
+		  m_wallOffset(0.0)
 	{
 		for(int d = 0; d < dim; ++d)
 		{
@@ -143,22 +165,54 @@ public:
 				grid.template attach_to<Vertex>(m_aGrad[a][b]);
 				m_grad[a][b].access(grid, m_aGrad[a][b]);
 			}
+			
+			grid.template attach_to<Vertex>(m_aLogGrad[a]);
+			m_logGrad[a].access(grid, m_aLogGrad[a]);
 		}
 
 		// Initialize attachments.
-		for(VertexIterator it = m_u->template begin<Vertex>();
-			it != m_u->template end<Vertex>(); ++it)
+		for(VertexIterator it = m_u->template begin<Vertex>(); it != m_u->template end<Vertex>(); ++it)
 		{
 			Vertex* vrt = *it;
+
 			m_vol[vrt] = 0.0;
 
 			for(int a = 0; a < dim; ++a)
+			{
 				for(int b = 0; b < dim; ++b)
 					m_grad[a][b][vrt] = 0.0;
+				
+				m_logGrad[a][vrt] = 0.0;
+			}
+
+				
 		}
 	}
 
 	virtual ~NodalVelocityGradientFV1() {}
+	
+	void set_log_wall_correction( SmartPtr<CplUserData<number, dim> > spWallDistance, number wallRoughness, number wallOffset, bool enabled)
+	{
+		if(enabled)
+		{
+			UG_COND_THROW(
+				!spWallDistance.valid(),
+				"NodalVelocityGradientFV1: Invalid wall distance.");
+
+			UG_COND_THROW(
+				wallRoughness <= 0.0,
+				"NodalVelocityGradientFV1: Invalid wall roughness.");
+
+			UG_COND_THROW(
+				wallOffset < 0.0,
+				"NodalVelocityGradientFV1: Invalid wall offset.");
+		}
+
+		m_spWallDistance = spWallDistance;
+		m_wallRoughness = wallRoughness;
+		m_wallOffset = wallOffset;
+		m_logWallCorrection = enabled;
+	}
 	
 	////////////////////////////////////////////////////////////////
 	// Interpolate the recovered tensor at FV1 integration points
@@ -181,24 +235,37 @@ public:
 			dynamic_cast<elem_type*>(elem) != NULL,
 			"NodalVelocityGradientFV1: Unsupported element type.");
 
+		if(nip == 0)
+			return;
+
 		elem_type* element = static_cast<elem_type*>(elem);
-
-		const ReferenceObjectID roid =
-			elem->reference_object_id();
-
+		const ReferenceObjectID roid = elem->reference_object_id();
 		const size_t numVertices = element->num_vertices();
-
-		const LocalShapeFunctionSet<refDim>& trialSpace =
-			LocalFiniteElementProvider::get<refDim>(
-				roid, LFEID(LFEID::LAGRANGE, refDim, 1));
+		const LocalShapeFunctionSet<refDim>& trialSpace = LocalFiniteElementProvider::get<refDim>( roid, LFEID(LFEID::LAGRANGE, refDim, 1));
 
 		std::vector<number> shapes;
+		std::vector<number> wallDist;
+
+		////////////////////////////////////////////////////////////
+		// Evaluate wall distance at the actual integration points.
+		////////////////////////////////////////////////////////////
+
+		if(m_logWallCorrection)
+		{
+			wallDist.resize(nip);
+
+			(*m_spWallDistance)( wallDist.data(), vGlobIP, time, si, elem, vCornerCoords, vLocIP, nip, u, vJT);
+		}
 
 		for(size_t ip = 0; ip < nip; ++ip)
 		{
 			MatSet(vValue[ip], 0.0);
 
 			trialSpace.shapes(shapes, vLocIP[ip]);
+
+			////////////////////////////////////////////////////////
+			// Original nodal velocity-gradient interpolation.
+			////////////////////////////////////////////////////////
 
 			for(size_t sh = 0; sh < numVertices; ++sh)
 			{
@@ -208,9 +275,97 @@ public:
 				{
 					for(int b = 0; b < dim; ++b)
 					{
-						vValue[ip](a,b) +=
-							shapes[sh] * m_grad[a][b][vrt];
+						vValue[ip](a,b) += shapes[sh] * m_grad[a][b][vrt];
 					}
+				}
+			}
+
+			if(!m_logWallCorrection)
+				continue;
+
+			////////////////////////////////////////////////////////
+			// Interpolate the nodal logarithmic distance gradient.
+			////////////////////////////////////////////////////////
+
+			MathVector<dim> gradLog;
+			VecSet(gradLog, 0.0);
+
+			for(size_t sh = 0; sh < numVertices; ++sh)
+			{
+				Vertex* vrt = element->vertex(sh);
+
+				for(int b = 0; b < dim; ++b)
+				{
+					gradLog[b] += shapes[sh] * m_logGrad[b][vrt];
+				}
+			}
+
+			////////////////////////////////////////////////////////
+			// Local logarithmic gradient correction factor.
+			////////////////////////////////////////////////////////
+
+			const number gradLogMag = VecTwoNorm(gradLog);
+
+			const number D = std::max(wallDist[ip], 0.0) + m_wallOffset + m_wallRoughness;
+
+			const number denominator = D * gradLogMag;
+
+			// Fallback to the original numerical gradient.
+			if(!std::isfinite(denominator) || denominator <= 1.0e-12)
+				continue;
+
+			const number correction = 1.0 / denominator;
+
+			////////////////////////////////////////////////////////
+			// Local wall-normal direction.
+			//
+			// n = grad(log(D)) / |grad(log(D))|
+			////////////////////////////////////////////////////////
+
+			MathVector<dim> normal;
+
+			for(int b = 0; b < dim; ++b)
+				normal[b] = gradLog[b] / gradLogMag;
+
+			////////////////////////////////////////////////////////
+			// Wall-normal derivative of the velocity.
+			//
+			// q = G * n
+			////////////////////////////////////////////////////////
+
+			MathVector<dim> q;
+			VecSet(q, 0.0);
+
+			for(int a = 0; a < dim; ++a)
+			{
+				for(int b = 0; b < dim; ++b)
+				{
+					q[a] += vValue[ip](a,b) * normal[b];
+				}
+			}
+
+			////////////////////////////////////////////////////////
+			// Retain only the tangential component.
+			//
+			// q = (I - n*n^T) * G * n
+			////////////////////////////////////////////////////////
+
+			const number qNormal = VecDot(q, normal);
+
+			for(int a = 0; a < dim; ++a)
+				q[a] -= qNormal * normal[a];
+
+			////////////////////////////////////////////////////////
+			// Correct the wall-normal tangential velocity gradient.
+			//
+			// Gcorr = G + (Cw - 1) * q * n^T
+			////////////////////////////////////////////////////////
+
+			for(int a = 0; a < dim; ++a)
+			{
+				for(int b = 0; b < dim; ++b)
+				{
+					vValue[ip](a,b) += (correction - 1.0) * q[a] * normal[b];
 				}
 			}
 		}
@@ -243,19 +398,27 @@ public:
 			it != m_u->template end<Vertex>(); ++it)
 		{
 			Vertex* vrt = *it;
+
 			m_vol[vrt] = 0.0;
 
 			for(int a = 0; a < dim; ++a)
+			{
 				for(int b = 0; b < dim; ++b)
 					m_grad[a][b][vrt] = 0.0;
+			}
+
+			if(m_logWallCorrection)
+			{
+				for(int b = 0; b < dim; ++b)
+					m_logGrad[b][vrt] = 0.0;
+			}
 		}
 
 		////////////////////////////////////////////////////////////
 		// Accumulate SCV-volume-weighted velocity gradients
 		////////////////////////////////////////////////////////////
 
-		for(int si = 0;
-			si < domain.subset_handler()->num_subsets(); ++si)
+		for(int si = 0; si < domain.subset_handler()->num_subsets(); ++si)
 		{
 			ElemIterator iter =
 				m_u->template begin<elem_type>(si);
@@ -275,9 +438,32 @@ public:
 					coCoord[i] = posAcc[vVrt[i]];
 				}
 
-				geo.update(
-					elem, &coCoord[0],
-					domain.subset_handler().get());
+				geo.update( elem, &coCoord[0], domain.subset_handler().get());
+				
+				////////////////////////////////////////////////////////////
+				// Evaluate logarithmic wall distance at element vertices.
+				////////////////////////////////////////////////////////////
+
+				number logDist[domain_traits<dim>::MaxNumVerticesOfElem];
+
+				if(m_logWallCorrection)
+				{
+					const DimReferenceElement<dim>& refElem = ReferenceElementProvider::get<dim>( elem->reference_object_id());
+					MathVector<dim> locCorner[domain_traits<dim>::MaxNumVerticesOfElem];
+					number wallDist[domain_traits<dim>::MaxNumVerticesOfElem];
+
+					for(size_t sh = 0; sh < numVertices; ++sh)
+						locCorner[sh] = refElem.corner(sh);
+
+					(*m_spWallDistance)( wallDist, coCoord, 0.0, si, elem, coCoord, locCorner, numVertices, NULL, NULL);
+
+					for(size_t sh = 0; sh < numVertices; ++sh)
+					{
+						const number D = std::max(wallDist[sh], 0.0) + m_wallOffset + m_wallRoughness;
+
+						logDist[sh] = std::log(D / m_wallRoughness);
+					}
+				}
 
 				// Read element velocity DoFs once.
 				number vel[dim][domain_traits<dim>::MaxNumVerticesOfElem];
@@ -313,9 +499,7 @@ public:
 						{
 							for(int b = 0; b < dim; ++b)
 							{
-								gradU(a,b) +=
-									vel[a][sh] *
-									geo.scv(i).global_grad(sh)[b];
+								gradU(a,b) += vel[a][sh] * geo.scv(i).global_grad(sh)[b];
 							}
 						}
 					}
@@ -329,6 +513,29 @@ public:
 								gradU(a,b) * scvVol;
 						}
 					}
+					
+					////////////////////////////////////////////////////////////
+					// Accumulate SCV-volume-weighted logarithmic gradients.
+					////////////////////////////////////////////////////////////
+
+					if(m_logWallCorrection)
+					{
+						MathVector<dim> gradLog;
+						VecSet(gradLog, 0.0);
+
+						for(size_t sh = 0; sh < numVertices; ++sh)
+						{
+							for(int b = 0; b < dim; ++b)
+							{
+								gradLog[b] += logDist[sh] * geo.scv(i).global_grad(sh)[b];
+							}
+						}
+
+						for(int b = 0; b < dim; ++b)
+						{
+							m_logGrad[b][vVrt[i]] += gradLog[b] * scvVol;
+						}
+					}
 				}
 			}
 		}
@@ -338,17 +545,25 @@ public:
 		////////////////////////////////////////////////////////////
 
 #ifdef UG_PARALLEL
-		AttachmentAllReduce<Vertex>(
-			*m_grid, m_aVol, PCL_RO_SUM);
+
+		AttachmentAllReduce<Vertex>( *m_grid, m_aVol, PCL_RO_SUM);
 
 		for(int a = 0; a < dim; ++a)
 		{
 			for(int b = 0; b < dim; ++b)
 			{
-				AttachmentAllReduce<Vertex>(
-					*m_grid, m_aGrad[a][b], PCL_RO_SUM);
+				AttachmentAllReduce<Vertex>(*m_grid, m_aGrad[a][b], PCL_RO_SUM);
 			}
 		}
+
+		if(m_logWallCorrection)
+		{
+			for(int b = 0; b < dim; ++b)
+			{
+				AttachmentAllReduce<Vertex>(*m_grid, m_aLogGrad[b], PCL_RO_SUM);
+			}
+		}
+
 #endif
 
 		////////////////////////////////////////////////////////////
@@ -358,14 +573,10 @@ public:
 		PeriodicBoundaryManager* pbm =
 			m_grid->periodic_boundary_manager();
 
-		for(int si = 0;
-			si < domain.subset_handler()->num_subsets(); ++si)
+		for(int si = 0; si < domain.subset_handler()->num_subsets(); ++si)
 		{
-			VertexIterator iter =
-				m_u->template begin<Vertex>(si);
-
-			VertexIterator iterEnd =
-				m_u->template end<Vertex>(si);
+			VertexIterator iter = m_u->template begin<Vertex>(si);
+			VertexIterator iterEnd = m_u->template end<Vertex>(si);
 
 			for(; iter != iterEnd; ++iter)
 			{
@@ -386,6 +597,11 @@ public:
 						m_grad[a][b][vrt] /= volume;
 					}
 				}
+				if(m_logWallCorrection)
+				{
+					for(int b = 0; b < dim; ++b)
+						m_logGrad[b][vrt] /= volume;
+				}
 			}
 		}
 	}
@@ -395,11 +611,7 @@ public:
 	// UG4 user-data interface
 	////////////////////////////////////////////////////////////////
 
-	virtual void operator()(
-		MathMatrix<dim, dim>& value,
-		const MathVector<dim>& globIP,
-		number time,
-		int si) const
+	virtual void operator()( MathMatrix<dim, dim>& value, const MathVector<dim>& globIP, number time, int si) const
 	{
 		UG_THROW("NodalVelocityGradientFV1: Element required.");
 	}
@@ -414,6 +626,263 @@ public:
 		UG_THROW("NodalVelocityGradientFV1: Element required.");
 	}
 
+	virtual void compute( LocalVector* u, GridObject* elem, const MathVector<dim> vCornerCoords[], bool bDeriv = false)
+	{
+		const int si = this->subset();
+
+		for(size_t s = 0; s < this->num_series(); ++s)
+		{
+			evaluate<dim>(
+				this->values(s),
+				this->ips(s),
+				this->time(s),
+				si,
+				elem,
+				vCornerCoords,
+				this->template local_ips<dim>(s),
+				this->num_ip(s),
+				u);
+		}
+	}
+
+	virtual void compute( LocalVectorTimeSeries* u, GridObject* elem, const MathVector<dim> vCornerCoords[], bool bDeriv = false)
+	{
+		const int si = this->subset();
+
+		for(size_t s = 0; s < this->num_series(); ++s)
+		{
+			evaluate<dim>(
+				this->values(s),
+				this->ips(s),
+				this->time(s),
+				si,
+				elem,
+				vCornerCoords,
+				this->template local_ips<dim>(s),
+				this->num_ip(s),
+				&(u->solution(this->time_point(s))));
+		}
+	}
+
+	virtual bool continuous() const
+	{
+		return true;
+	}
+
+	virtual bool requires_grid_fct() const
+	{
+		return true;
+	}
+};
+
+////////////////////////////////////////////////////////////////////////////////
+// Logarithmic wall-function correction for momentum viscosity
+////////////////////////////////////////////////////////////////////////////////
+
+template <int dim>
+class LogarithmicViscosityCorrectionFV1
+	: public StdUserData<
+		  LogarithmicViscosityCorrectionFV1<dim>,
+		  number, dim>
+{
+private:
+
+	SmartPtr<CplUserData<number, dim> > m_spWallDistance;
+
+	number m_roughness;
+	number m_offset;
+
+public:
+
+	LogarithmicViscosityCorrectionFV1(
+		SmartPtr<CplUserData<number, dim> > spWallDistance,
+		number roughness,
+		number offset)
+		: m_spWallDistance(spWallDistance),
+		  m_roughness(roughness),
+		  m_offset(offset)
+	{
+		UG_COND_THROW(
+			!std::isfinite(roughness) || roughness <= 0.0 ||
+			!std::isfinite(offset) || offset < 0.0,
+			"LogarithmicViscosityCorrectionFV1: "
+			"Invalid wall-function parameters.");
+	}
+
+	template <int refDim>
+	void evaluate(
+		number vValue[],
+		const MathVector<dim> vGlobIP[],
+		number time,
+		int si,
+		GridObject* elem,
+		const MathVector<dim> vCornerCoords[],
+		const MathVector<refDim> vLocIP[],
+		const size_t nip,
+		LocalVector* u,
+		const MathMatrix<refDim, dim>* vJT = NULL) const
+	{
+		// Default: original viscosity.
+		for(size_t ip = 0; ip < nip; ++ip)
+			vValue[ip] = 1.0;
+
+		if(nip == 0 || refDim != dim || elem == NULL)
+			return;
+
+		const ReferenceObjectID roid =
+			elem->reference_object_id();
+
+		const DimReferenceElement<refDim>& refElem =
+			ReferenceElementProvider::get<refDim>(roid);
+
+		const size_t numSH = refElem.num(0);
+
+		const LocalShapeFunctionSet<refDim>& trialSpace =
+			LocalFiniteElementProvider::get<refDim>(
+				roid, LFEID(LFEID::LAGRANGE, refDim, 1));
+
+		std::vector<number> D(numSH);
+		std::vector<number> L(numSH);
+
+		////////////////////////////////////////////////////////
+		// Evaluate wall distance at element corners
+		////////////////////////////////////////////////////////
+
+		(*m_spWallDistance)(
+			&D[0],
+			vCornerCoords,
+			time,
+			si,
+			elem,
+			vCornerCoords,
+			refElem.corners(),
+			numSH,
+			NULL,
+			NULL);
+
+		for(size_t sh = 0; sh < numSH; ++sh)
+		{
+			D[sh] = std::max(D[sh], 0.0)
+				  + m_offset + m_roughness;
+
+			if(!std::isfinite(D[sh]) || D[sh] <= 0.0)
+				return;
+
+			L[sh] = std::log(D[sh] / m_roughness);
+		}
+
+		////////////////////////////////////////////////////////
+		// Local element geometry
+		////////////////////////////////////////////////////////
+
+		DimReferenceMapping<refDim, dim>& mapping =
+			ReferenceMappingProvider::get<refDim, dim>(
+				roid, vCornerCoords);
+
+		std::vector<number> shapes(numSH);
+		std::vector<MathVector<refDim> > localGrad(numSH);
+
+		////////////////////////////////////////////////////////
+		// Evaluate correction at integration points
+		////////////////////////////////////////////////////////
+
+		for(size_t ip = 0; ip < nip; ++ip)
+		{
+			trialSpace.shapes(
+				&shapes[0], vLocIP[ip]);
+
+			trialSpace.grads(
+				&localGrad[0], vLocIP[ip]);
+
+			MathMatrix<dim, refDim> JTInv;
+
+			mapping.jacobian_transposed_inverse(
+				JTInv, vLocIP[ip]);
+
+			MathVector<dim> gradD;
+			MathVector<dim> gradL;
+
+			VecSet(gradD, 0.0);
+			VecSet(gradL, 0.0);
+
+			number H = 0.0;
+
+			for(size_t sh = 0; sh < numSH; ++sh)
+			{
+				H += shapes[sh] / D[sh];
+
+				MathVector<dim> globalGrad;
+
+				MatVecMult(
+					globalGrad, JTInv, localGrad[sh]);
+
+				for(int d = 0; d < dim; ++d)
+				{
+					gradD[d] +=
+						(D[sh] - D[0]) * globalGrad[d];
+
+					gradL[d] +=
+						(L[sh] - L[0]) * globalGrad[d];
+				}
+			}
+
+			////////////////////////////////////////////////////
+			// Logarithmic viscosity correction
+			////////////////////////////////////////////////////
+
+			const number gradD2 =
+				VecDot(gradD, gradD);
+
+			const number numerator =
+				H * gradD2;
+
+			const number denominator =
+				VecDot(gradL, gradD);
+
+			// Recover original viscosity for degenerate
+			// or invalid wall-distance gradients.
+			if(!std::isfinite(numerator) ||
+			   !std::isfinite(denominator) ||
+			   gradD2 <= 1.0e-12 ||
+			   numerator <= 0.0 ||
+			   denominator <= 1.0e-12 * numerator)
+				continue;
+
+			const number correction =
+				numerator / denominator;
+
+			if(std::isfinite(correction) &&
+			   correction > 0.0)
+			{
+				vValue[ip] = correction;
+			}
+		}
+	}
+
+	////////////////////////////////////////////////////////////
+	// UG4 user-data interface
+	////////////////////////////////////////////////////////////
+
+	virtual void operator()(
+		number& value,
+		const MathVector<dim>& globIP,
+		number time,
+		int si) const
+	{
+		value = 1.0;
+	}
+
+	virtual void operator()(
+		number vValue[],
+		const MathVector<dim> vGlobIP[],
+		number time,
+		int si,
+		const size_t nip) const
+	{
+		for(size_t ip = 0; ip < nip; ++ip)
+			vValue[ip] = 1.0;
+	}
+
 	virtual void compute(
 		LocalVector* u,
 		GridObject* elem,
@@ -424,6 +893,14 @@ public:
 
 		for(size_t s = 0; s < this->num_series(); ++s)
 		{
+			if(this->dim_local_ips() != dim)
+			{
+				for(size_t ip = 0; ip < this->num_ip(s); ++ip)
+					this->values(s)[ip] = 1.0;
+
+				continue;
+			}
+
 			evaluate<dim>(
 				this->values(s),
 				this->ips(s),
@@ -447,6 +924,14 @@ public:
 
 		for(size_t s = 0; s < this->num_series(); ++s)
 		{
+			if(this->dim_local_ips() != dim)
+			{
+				for(size_t ip = 0; ip < this->num_ip(s); ++ip)
+					this->values(s)[ip] = 1.0;
+
+				continue;
+			}
+
 			evaluate<dim>(
 				this->values(s),
 				this->ips(s),
@@ -462,7 +947,7 @@ public:
 
 	virtual bool continuous() const
 	{
-		return true;
+		return false;
 	}
 
 	virtual bool requires_grid_fct() const

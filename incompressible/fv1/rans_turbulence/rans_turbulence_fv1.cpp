@@ -402,7 +402,7 @@ add_jac_A_elem(LocalMatrix& J,
 		// Evaluate turbulent viscosity
 		////////////////////////////////////////////////////////////
 		
-		const number strainMag = effective_strain_rate( strain_rate_magnitude(m_imVelocityGradientSCVF[ip]), kIP,m_imWallDistanceSCVF[ip]);
+		const number strainMag = strain_rate_magnitude(m_imVelocityGradientSCVF[ip]);
 		const number nuT = turbulent_kinematic_viscosity(kIP, omegaIP, strainMag, F2);
 		
 	
@@ -555,7 +555,7 @@ add_jac_A_elem(LocalMatrix& J,
 		
 		// k-equation production derivative with respect to nodal omega.
 		// Hold F2 fixed in this source Jacobian.
-		if(!m_wallFunction && m_linearizeKProductionCoupling && omegaActive && k > 0.0)
+		if(m_linearizeKProductionCoupling && omegaActive && k > 0.0)
 		{
 			const number strainMag = strain_rate_magnitude(m_imVelocityGradientSCV[ip]);
 
@@ -589,135 +589,6 @@ add_jac_A_elem(LocalMatrix& J,
 			// On the remaining branch, Pk is independent of omega with F2 fixed.
 
 			J(_K_, co, _OMEGA_, co) -= dPk_dOmega * volume;
-		}
-		////////////////////////////////////////////////////////////
-		// Wall-function production Jacobian
-		// F1 and F2 are frozen.
-		////////////////////////////////////////////////////////////
-
-		if(m_wallFunction && k > 0.0)
-		{
-			const number strainMag = effective_strain_rate( strain_rate_magnitude( m_imVelocityGradientSCV[ip]),k,m_imWallDistanceSCV[ip]);
-
-			const number F2 = blending_function_F2( k, omega, m_imKinViscositySCV[ip], m_imWallDistanceSCV[ip]);
-
-			const number gamma = blend_sst_coefficient( F1, m_gamma1, m_gamma2);
-
-			const number omegaBranch = m_a1 * omega;
-			const number strainBranch = strainMag * F2;
-
-			const number B = std::max(omegaBranch, strainBranch);
-
-			const bool strainActive = strainBranch > omegaBranch;
-
-			const number nuT = turbulent_kinematic_viscosity( k, omega, strainMag, F2);
-
-			////////////////////////////////////////////////////////
-			// Wall-model strain-rate derivatives
-			////////////////////////////////////////////////////////
-
-			const number dS_dK = strainMag / (2.0 * k);
-			const number dS2_dK = strainMag * strainMag / k;
-
-			////////////////////////////////////////////////////////
-			// Derivatives of the viscosity denominator
-			////////////////////////////////////////////////////////
-
-			const number dB_dK = strainActive ? F2 * dS_dK : 0.0;
-			const number dB_dOmega = (!strainActive && omegaActive) ? m_a1 : 0.0;
-
-			////////////////////////////////////////////////////////
-			// Turbulent-viscosity derivatives with frozen F2
-			////////////////////////////////////////////////////////
-
-			const number dNuT_dK = m_a1 / B - nuT * dB_dK / B;
-			const number dNuT_dOmega = -nuT * dB_dOmega / B;
-
-			////////////////////////////////////////////////////////
-			// Velocity divergence
-			////////////////////////////////////////////////////////
-
-			number divU = 0.0;
-
-			/*if(m_fullStressProduction)
-			{
-				const MathMatrix<dim, dim>& gradU = m_imVelocityGradientSCV[ip];
-
-				for(int d = 0; d < dim; ++d)
-				{
-					divU += gradU(d,d);
-				}
-			}*/
-
-			const number twoThird = 2.0 / 3.0;
-
-			const number Q = strainMag * strainMag - twoThird * divU * divU;
-
-			////////////////////////////////////////////////////////
-			// k-equation production derivatives
-			////////////////////////////////////////////////////////
-
-			const number productionK = nuT * Q - twoThird * k * divU;
-
-			const number limitK = m_productionLimiter * m_betaStar * k * omega;
-
-			number dPk_dK = 0.0;
-			number dPk_dOmega = 0.0;
-
-			if(productionK > limitK)
-			{
-				// Production-limited branch.
-				dPk_dK = m_productionLimiter * m_betaStar * omega;
-
-				if(omegaActive)
-				{
-					dPk_dOmega = m_productionLimiter * m_betaStar * k;
-				}
-			}
-			else
-			{
-				// Uncapped production branch.
-				dPk_dK = dNuT_dK * Q + nuT * dS2_dK - twoThird * divU;
-				dPk_dOmega = dNuT_dOmega * Q;
-			}
-
-			////////////////////////////////////////////////////////
-			// omega-equation production derivatives
-			////////////////////////////////////////////////////////
-
-			const number productionOmegaBase = Q - twoThird * (B / m_a1) * divU;
-			const number limitFactor = m_productionLimiter * m_betaStar / m_a1;
-			const number limitOmega = limitFactor * omega * B;
-
-			number dPomega_dK = 0.0;
-			number dPomega_dOmega = 0.0;
-
-			if(productionOmegaBase > limitOmega)
-			{
-				// Production-limited branch.
-				dPomega_dK = gamma * limitFactor * omega * dB_dK;
-				dPomega_dOmega = gamma * limitFactor * ((omegaActive ? B : 0.0) + omega * dB_dOmega);
-			}
-			else
-			{
-				// Uncapped production branch.
-				dPomega_dK = gamma * (dS2_dK - twoThird * dB_dK * divU / m_a1);
-				dPomega_dOmega = -gamma * twoThird * dB_dOmega * divU / m_a1;
-			}
-
-			////////////////////////////////////////////////////////
-			// Assemble production Jacobian
-			////////////////////////////////////////////////////////
-
-			J(_K_, co, _K_, co) -= dPk_dK * volume;
-
-			if(m_linearizeKProductionCoupling)
-			{
-				J(_K_, co, _OMEGA_, co) -= dPk_dOmega * volume;
-			}
-
-			J(_OMEGA_, co, _K_, co) -= omegaWeight * dPomega_dK * volume;
-			J(_OMEGA_, co, _OMEGA_, co) -= omegaWeight * dPomega_dOmega * volume;
 		}
 		
 		////////////////////////////////////////////////////////////
@@ -917,7 +788,7 @@ add_def_A_elem(LocalVector& d,
 		// Evaluate turbulent viscosity
 		////////////////////////////////////////////////////////////
 		
-		const number strainMag = effective_strain_rate( strain_rate_magnitude( m_imVelocityGradientSCVF[ip]), kIP, m_imWallDistanceSCVF[ip]);
+		const number strainMag = strain_rate_magnitude(m_imVelocityGradientSCVF[ip]);
 		const number nuT = turbulent_kinematic_viscosity(kIP, omegaIP, strainMag, F2);
 		
 		
@@ -1011,12 +882,12 @@ add_def_A_elem(LocalVector& d,
 		// Evaluate turbulent viscosity
 		////////////////////////////////////////////////////////////
 
-		const number strainMag = effective_strain_rate( strain_rate_magnitude( m_imVelocityGradientSCV[ip]), k, m_imWallDistanceSCV[ip]);
+		const number strainMag = strain_rate_magnitude(m_imVelocityGradientSCV[ip]);
 		const number nuT = turbulent_kinematic_viscosity(k, omega, strainMag, F2);
 		
 		number divU = 0.0;
 
-		if(m_fullStressProduction && !m_wallFunction)
+		if(m_fullStressProduction)
 		{
 			const MathMatrix<dim, dim>& gradU = m_imVelocityGradientSCV[ip];
 
@@ -1037,7 +908,7 @@ add_def_A_elem(LocalVector& d,
 
 		number production = nuT * strainMag * strainMag;
 
-		if(m_fullStressProduction && !m_wallFunction)
+		if(m_fullStressProduction)
 		{
 			production -= (2.0/3.0) * nuT * divU * divU;
 			production -= (2.0/3.0) * k * divU;
@@ -1070,7 +941,7 @@ add_def_A_elem(LocalVector& d,
 		
 		number productionOmegaBase = strainMag * strainMag;
 
-		if(m_fullStressProduction && !m_wallFunction)
+		if(m_fullStressProduction)
 		{
 			productionOmegaBase -= (2.0/3.0) * divU * divU;
 			productionOmegaBase -= (2.0/3.0) * (nuTDenominator / m_a1) * divU;
@@ -1158,7 +1029,7 @@ template <typename TElem, typename TFVGeom>
 number RANSTurbulenceFV1<TDomain>::
 omega_reaction_weight(const TFVGeom& geo, size_t ip) const
 {
-	if(!m_wallFunction || !m_omegaReactionIntegration)
+	if(!m_omegaReactionIntegration)
 		return 1.0;
 
 	typedef typename reference_element_traits<TElem> ::reference_element_type ref_elem_type;
@@ -1251,17 +1122,6 @@ strain_rate_magnitude(const MathMatrix<dim, dim>& gradU) const
 	}
 
 	return std::sqrt(2.0 * sum);
-}
-template <typename TDomain>
-number RANSTurbulenceFV1<TDomain>::
-effective_strain_rate( number strainMag, number k, number wallDistance) const
-{
-	if(!m_wallFunction)
-		return strainMag;
-
-	const number kEff = std::max(k, 0.0);
-	const number dEff = std::max(wallDistance, 0.0) + m_wallRoughness;
-	return std::sqrt(std::sqrt(m_betaStar)) * std::sqrt(kEff) / (m_wallKappa * dEff);
 }
 
 template <typename TDomain>
@@ -1415,11 +1275,6 @@ void RANSTurbulenceFV1<TDomain>::turbulent_viscosity_derivatives(number& dNuT_dK
 
 	dNuT_dK = m_a1 / denominator;
 	
-	// Additional k-dependence of the wall-model strain rate.
-	if(m_wallFunction && strainBranch > omegaBranch)
-	{
-		dNuT_dK *= 0.5;
-	}
 
 	if(omega > 1.0e-12 && omegaBranch >= strainBranch)
 	{
@@ -1497,7 +1352,7 @@ evaluate_turbulent_kinematic_viscosity(number k, number omega, const MathMatrix<
 	const number nuEff = std::max(nu, 0.0);
 	const number wallDistanceEff = std::max(wallDistance, 1.0e-12);
 
-	const number strainMag = effective_strain_rate( strain_rate_magnitude(gradU), kEff, wallDistance);
+	const number strainMag = strain_rate_magnitude(gradU);
 	const number F2 = blending_function_F2(kEff, omegaEff, nuEff, wallDistanceEff);
 
 	return turbulent_kinematic_viscosity(kEff, omegaEff, strainMag, F2);
@@ -1585,7 +1440,7 @@ void RANSTurbulenceFV1<TDomain>::ex_turbulent_kinematic_viscosity(number vValue[
 			for(size_t sh = 0; sh < vvvDeriv[ip][fct].size(); ++sh) vvvDeriv[ip][fct][sh] = 0.0;
 		}
 		if(!m_linearizeExportedViscosity) continue;
-		const number strainMag = effective_strain_rate( strain_rate_magnitude(vGradU[ip]), vK[ip] , vWallDistance[ip]);
+		const number strainMag = strain_rate_magnitude(vGradU[ip]);
 		const number F2 = blending_function_F2(vK[ip], vOmega[ip], vNu[ip], vWallDistance[ip]);
 		number dNuT_dK = 0.0;
 		number dNuT_dOmega = 0.0;
@@ -1925,12 +1780,12 @@ ex_sst_diagnostic(number vValue[], const MathVector<dim> vGlobIP[], number time,
 		// Turbulent viscosity
 		////////////////////////////////////////////////////////
 
-		const number strainMag = effective_strain_rate( strain_rate_magnitude(vGradU[ip]), k , vWallDistance[ip]);
+		const number strainMag = strain_rate_magnitude(vGradU[ip]);
 		const number nuT = turbulent_kinematic_viscosity(k, omega, strainMag, F2);
 
 		number divU = 0.0;
 
-		if(m_fullStressProduction && !m_wallFunction)
+		if(m_fullStressProduction)
 		{
 			for(int d = 0; d < dim; ++d)
 				divU += vGradU[ip](d,d);
@@ -1955,7 +1810,7 @@ ex_sst_diagnostic(number vValue[], const MathVector<dim> vGlobIP[], number time,
 		number production =
 			nuT * strainMag * strainMag;
 
-		if(m_fullStressProduction && !m_wallFunction)
+		if(m_fullStressProduction)
 		{
 			production -= (2.0/3.0) * nuT * divU * divU;
 			production -= (2.0/3.0) * k * divU;
@@ -1983,7 +1838,7 @@ ex_sst_diagnostic(number vValue[], const MathVector<dim> vGlobIP[], number time,
 		number productionOmegaBase =
 			strainMag * strainMag;
 
-		if(m_fullStressProduction && !m_wallFunction)
+		if(m_fullStressProduction)
 		{
 			productionOmegaBase -= (2.0/3.0) * divU * divU;
 
@@ -2123,11 +1978,6 @@ lin_def_velocity_gradient_scv( const LocalVector& u, std::vector<std::vector<Mat
 			for(size_t sh = 0; sh < scv.num_sh(); ++sh)
 				MatSet(vvvLinDef[ip][fct][sh], 0.0);
 		
-		// Wall-model production is independent of gradU.
-		if(m_wallFunction)
-		{
-			continue;
-		}
 
 		const number k = std::max(u(_K_, co), 0.0);
 		const number omega = std::max(u(_OMEGA_, co), 1.0e-12);
@@ -2157,7 +2007,7 @@ lin_def_velocity_gradient_scv( const LocalVector& u, std::vector<std::vector<Mat
 
 		const MathMatrix<dim, dim>& gradU = m_imVelocityGradientSCV[ip];
 
-		const number strainMag = effective_strain_rate( strain_rate_magnitude(gradU), k , m_imWallDistanceSCV[ip]);
+		const number strainMag = strain_rate_magnitude(gradU);
 
 		const number strainSquared = strainMag * strainMag;
 		
@@ -2226,14 +2076,6 @@ lin_def_velocity_gradient_scv( const LocalVector& u, std::vector<std::vector<Mat
 		{
 			coeffOmega = -2.0 * gamma * (m_productionLimiter * m_betaStar / m_a1) * omega * F2 * volume / strainMag;
 		}
-
-		// The wall-model strain rate is independent of gradU.
-		// Preserve the velocity-divergence derivatives.
-		/*if(m_wallFunction)
-		{
-			coeffK = 0.0;
-			coeffOmega = 0.0;
-		}*/
 		
 		// Assemble derivative with respect to gradU(i,j).
 		for(int i = 0; i < dim; ++i)
@@ -2278,12 +2120,6 @@ lin_def_velocity_gradient_scvf(
 		for(size_t fct = 0; fct < this->num_fct(); ++fct)
 			for(size_t sh = 0; sh < scvf.num_sh(); ++sh)
 				MatSet(vvvLinDef[ip][fct][sh], 0.0);
-		
-		// Wall-model viscosity does not depend on gradU.
-		if(m_wallFunction)
-		{
-			continue;
-		}
 
 		// Interpolate turbulence variables.
 		number kIP = 0.0;
@@ -2309,7 +2145,7 @@ lin_def_velocity_gradient_scvf(
 
 		const MathMatrix<dim, dim>& gradU = m_imVelocityGradientSCVF[ip];
 
-		const number strainMag = effective_strain_rate( strain_rate_magnitude(gradU), kIP , m_imWallDistanceSCVF[ip]);
+		const number strainMag = strain_rate_magnitude(gradU);
 
 		const number F2 = blending_function_F2( kIP, omegaIP, m_imKinViscositySCVF[ip], m_imWallDistanceSCVF[ip]);
 

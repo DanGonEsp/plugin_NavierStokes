@@ -55,16 +55,6 @@ public:
 	#ifdef UG_FOR_LUA
 	void set_wall_distance(const char* luaFctName);
 	#endif
-	
-	/// Wall function
-	void set_wall_function( bool enabled, number kappa, number roughness)
-	{
-		UG_COND_THROW( enabled && (!std::isfinite(kappa) || kappa <= 0.0 || !std::isfinite(roughness) || roughness <= 0.0),
-			"RANSTurbulenceFV1: Invalid wall-function parameters.");
-		m_wallFunction = enabled;
-		m_wallKappa = kappa;
-		m_wallRoughness = roughness;
-	}
 
 	/// Set velocity field
 	void set_velocity(SmartPtr<CplUserData<MathVector<dim>, dim> > data);
@@ -109,6 +99,8 @@ public:
 	{
 		if(mode < 0 || mode > 3)
 			UG_THROW("RANSTurbulenceFV1: Cross-diffusion mode must be 0, 1, 2, or 3.");
+		
+		m_crossDiffusionLinearization = mode;
 	}
 	void set_linearize_exported_viscosity(bool enabled) {m_linearizeExportedViscosity = enabled;}
 	void set_f1_regularization_length(number length)
@@ -141,9 +133,14 @@ public:
 		m_kAmbient = kAmbient;
 		m_omegaAmbient = omegaAmbient;
 	}
-	void set_omega_reaction_integration(bool enable)
+	void set_omega_reaction_integration(bool enable, number roughness)
 	{
+		UG_COND_THROW(
+			!std::isfinite(roughness) || roughness < 0.0,
+			"RANSTurbulenceFV1: Invalid reaction integration roughness.");
+
 		m_omegaReactionIntegration = enable;
+		m_wallRoughness = roughness;
 	}
 	
 
@@ -266,8 +263,6 @@ protected:
 	number solid_indicator(number volumeFraction) const;
 	
 	number strain_rate_magnitude( const MathMatrix<dim, dim>& gradU) const;
-	
-	number effective_strain_rate( number strainMag, number k, number wallDistance) const;
 
 	number vorticity_magnitude( const MathMatrix<dim, dim>& gradU) const;
 	
@@ -353,9 +348,7 @@ protected:
 	number m_kTarget = 0.0;
 	number m_omegaTarget = 1.0;
 	
-	// Atmospheric wall-function treatment.
-	bool m_wallFunction = false;
-	number m_wallKappa = 0.4;
+	// Roughness length for omega reaction integration.
 	number m_wallRoughness = 0.0;
 	
 	bool m_linearizeTurbulentViscosity = true;
