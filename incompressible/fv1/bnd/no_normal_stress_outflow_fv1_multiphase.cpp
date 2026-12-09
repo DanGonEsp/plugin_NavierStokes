@@ -329,14 +329,15 @@ convective_flux_Jac
 // We assume that there should be no inflow through the outflow boundary:
 	if (volumetric_flux < 0)
         volumetric_flux = 0;
+	
+	const size_t co = bf.node_id();
+	
+	const number t = m_imDensityCoor[ip] * volumetric_flux;
     
     //    Add flux to local Jacobian
-    for(size_t sh = 0; sh < bf.num_sh(); ++sh)
-    {
-        number t = m_imDensity[ip]*volumetric_flux * bf.shape(sh);
-        for(size_t d1 = 0; d1 < (size_t) dim; ++d1)
-            J(d1, bf.node_id(), d1, sh) += t;
-    }
+	for(size_t d1 = 0; d1 < (size_t)dim; ++d1)
+		J(d1, co, d1, co) += t;
+	
     /*for(size_t d1 = 0; d1 < (size_t) dim; ++d1)
         J(d1, bf.node_id(), d1, bf.node_id()) +=   m_imDensity[ip] * volumetric_flux;*/
     
@@ -371,9 +372,11 @@ convective_flux_defect
 	if (volumetric_flux < 0)
         volumetric_flux = 0;
 	
+	const size_t co = bf.node_id();
+	
 // Add the flux to the defect:
-	for(size_t d1 = 0; d1 < (size_t) dim; ++d1)
-        d(d1, bf.node_id()) += m_imDensity[ip] * volumetric_flux * StdVel[d1];
+	for(size_t d1 = 0; d1 < (size_t)dim; ++d1)
+		d(d1, co) += m_imDensityCoor[ip] * volumetric_flux * u(d1, co);
         //d(d1, bf.node_id()) += m_imDensityCoor [bf.node_id()] * volumetric_flux * u(d1,bf.node_id());
     
     
