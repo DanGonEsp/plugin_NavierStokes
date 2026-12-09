@@ -457,6 +457,8 @@ public:
 	template <int refDim>
 	inline void evaluate(MathVector<dim> vValue[], const MathVector<dim> vGlobIP[], number time, int si, GridObject* elem, const MathVector<dim> vCornerCoords[], const MathVector<refDim> vLocIP[], const size_t nip, LocalVector* u, const MathMatrix<refDim,dim>* vJT = NULL) const
 	{
+		if(nip == 0) return;
+		
 		std::vector<MathVector<dim> > vVolumeGrad(nip);
 		std::vector<MathMatrix<dim,dim> > vVelocityGrad(nip);
 		std::vector<number> vNuT(nip);
@@ -482,6 +484,9 @@ public:
 	template <int refDim>
 	void eval_and_deriv(MathVector<dim> vValue[], const MathVector<dim> vGlobIP[], number time, int si, GridObject* elem, const MathVector<dim> vCornerCoords[], const MathVector<refDim> vLocIP[], const size_t nip, LocalVector* u, bool bDeriv, int s, std::vector<std::vector<MathVector<dim> > > vvvDeriv[], const MathMatrix<refDim,dim>* vJT = NULL) const
 	{
+		
+		if(nip == 0) return;
+		
 		const int s_DC_ = base_type::series_id(_DC_, s);
 		const int s_DU_ = base_type::series_id(_DU_, s);
 		const int s_DNUT_ = base_type::series_id(_DNUT_, s);
