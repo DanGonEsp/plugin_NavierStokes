@@ -181,6 +181,7 @@ static void DomainAlgebra(Registry& reg, string grp)
 			.template add_constructor<void (*)(SmartPtr<ApproximationSpace<TDomain> >,SmartPtr<TFct>)>("Approximation space, grid function")
 			.add_method("update", &T::update)
 			.add_method("set_log_wall_correction", &T::set_log_wall_correction)
+			.add_method("set_log_wall_min_distance",&T::set_log_wall_min_distance)
 			.set_construct_as_smart_pointer(true);
 		reg.add_class_to_group(name, "NodalVelocityGradientFV1", tag);
 	}
@@ -492,6 +493,7 @@ static void Domain(Registry& reg, string grp)
 			.add_method("set_turbulence_penalty", &T::set_turbulence_penalty)
 			.add_method("set_full_stress_production", &T::set_full_stress_production)
 			.add_method("set_omega_reaction_integration", &T::set_omega_reaction_integration)
+			.add_method("set_omega_blending_correction", &T::set_omega_blending_correction)
 			.add_method("turbulent_kinetic_energy",static_cast<SmartPtr<CplUserData<number, dim> > (T::*)()>(&T::turbulent_kinetic_energy))
 			.add_method("specific_dissipation_rate",static_cast<SmartPtr<CplUserData<number, dim> > (T::*)()>(&T::specific_dissipation_rate))
 			.add_method("turbulent_kinematic_viscosity", static_cast<SmartPtr<CplUserData<number, dim> > (T::*)()>(&T::turbulent_kinematic_viscosity))
@@ -530,6 +532,7 @@ static void Domain(Registry& reg, string grp)
 
 		reg.add_class_<T, TBase>(name, grp)
 			.template add_constructor<void (*)( SmartPtr<CplUserData<number, dim> >,number,number)>("Wall distance, roughness, offset")
+			.add_method("set_log_wall_min_distance",&T::set_log_wall_min_distance)
 			.set_construct_as_smart_pointer(true);
 		reg.add_class_to_group(name,"LogarithmicViscosityCorrectionFV1",tag);
 	}

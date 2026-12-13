@@ -128,6 +128,7 @@ private:
 	bool m_logWallCorrection;
 	number m_wallRoughness;
 	number m_wallOffset;
+	number m_wallMinDistance = 0.0;
 
 
 public:
@@ -212,6 +213,15 @@ public:
 		m_wallRoughness = wallRoughness;
 		m_wallOffset = wallOffset;
 		m_logWallCorrection = enabled;
+	}
+	void set_log_wall_min_distance(number distance)
+	{
+		UG_COND_THROW(
+			!std::isfinite(distance) || distance < 0.0,
+			"NodalVelocityGradientFV1: "
+			"Invalid minimum wall distance.");
+
+		m_wallMinDistance = distance;
 	}
 	
 	////////////////////////////////////////////////////////////////
@@ -306,7 +316,7 @@ public:
 
 			const number gradLogMag = VecTwoNorm(gradLog);
 
-			const number D = std::max(wallDist[ip], 0.0) + m_wallOffset + m_wallRoughness;
+			const number D = std::max(wallDist[ip], m_wallMinDistance) + m_wallOffset + m_wallRoughness;
 
 			const number denominator = D * gradLogMag;
 
@@ -691,6 +701,7 @@ private:
 
 	number m_roughness;
 	number m_offset;
+	number m_minDistance = 0.0;
 
 public:
 
@@ -707,6 +718,16 @@ public:
 			!std::isfinite(offset) || offset < 0.0,
 			"LogarithmicViscosityCorrectionFV1: "
 			"Invalid wall-function parameters.");
+	}
+	
+	void set_log_wall_min_distance(number distance)
+	{
+		UG_COND_THROW(
+			!std::isfinite(distance) || distance < 0.0,
+			"LogarithmicViscosityCorrectionFV1: "
+			"Invalid minimum wall distance.");
+
+		m_minDistance = distance;
 	}
 
 	template <int refDim>
@@ -729,17 +750,13 @@ public:
 		if(nip == 0 || refDim != dim || elem == NULL)
 			return;
 
-		const ReferenceObjectID roid =
-			elem->reference_object_id();
+		const ReferenceObjectID roid = elem->reference_object_id();
 
-		const DimReferenceElement<refDim>& refElem =
-			ReferenceElementProvider::get<refDim>(roid);
+		const DimReferenceElement<refDim>& refElem = ReferenceElementProvider::get<refDim>(roid);
 
 		const size_t numSH = refElem.num(0);
 
-		const LocalShapeFunctionSet<refDim>& trialSpace =
-			LocalFiniteElementProvider::get<refDim>(
-				roid, LFEID(LFEID::LAGRANGE, refDim, 1));
+		const LocalShapeFunctionSet<refDim>& trialSpace = LocalFiniteElementProvider::get<refDim>( roid, LFEID(LFEID::LAGRANGE, refDim, 1));
 
 		std::vector<number> D(numSH);
 		std::vector<number> L(numSH);
@@ -748,22 +765,11 @@ public:
 		// Evaluate wall distance at element corners
 		////////////////////////////////////////////////////////
 
-		(*m_spWallDistance)(
-			&D[0],
-			vCornerCoords,
-			time,
-			si,
-			elem,
-			vCornerCoords,
-			refElem.corners(),
-			numSH,
-			NULL,
-			NULL);
+		(*m_spWallDistance)( &D[0], vCornerCoords, time, si, elem, vCornerCoords, refElem.corners(), numSH, NULL, NULL);
 
 		for(size_t sh = 0; sh < numSH; ++sh)
 		{
-			D[sh] = std::max(D[sh], 0.0)
-				  + m_offset + m_roughness;
+			D[sh] = std::max(D[sh], 0.0) + m_offset + m_roughness;
 
 			if(!std::isfinite(D[sh]) || D[sh] <= 0.0)
 				return;
@@ -788,16 +794,13 @@ public:
 
 		for(size_t ip = 0; ip < nip; ++ip)
 		{
-			trialSpace.shapes(
-				&shapes[0], vLocIP[ip]);
+			trialSpace.shapes( &shapes[0], vLocIP[ip]);
 
-			trialSpace.grads(
-				&localGrad[0], vLocIP[ip]);
+			trialSpace.grads( &localGrad[0], vLocIP[ip]);
 
 			MathMatrix<dim, refDim> JTInv;
 
-			mapping.jacobian_transposed_inverse(
-				JTInv, vLocIP[ip]);
+			mapping.jacobian_transposed_inverse( JTInv, vLocIP[ip]);
 
 			MathVector<dim> gradD;
 			MathVector<dim> gradL;
@@ -809,20 +812,19 @@ public:
 
 			for(size_t sh = 0; sh < numSH; ++sh)
 			{
-				H += shapes[sh] / D[sh];
+				const number DEff = std::max( D[sh], m_minDistance + m_offset + m_roughness);
+
+				H += shapes[sh] / DEff;
 
 				MathVector<dim> globalGrad;
 
-				MatVecMult(
-					globalGrad, JTInv, localGrad[sh]);
+				MatVecMult(globalGrad, JTInv, localGrad[sh]);
 
 				for(int d = 0; d < dim; ++d)
 				{
-					gradD[d] +=
-						(D[sh] - D[0]) * globalGrad[d];
+					gradD[d] += (D[sh] - D[0]) * globalGrad[d];
 
-					gradL[d] +=
-						(L[sh] - L[0]) * globalGrad[d];
+					gradL[d] += (L[sh] - L[0]) * globalGrad[d];
 				}
 			}
 
@@ -830,29 +832,20 @@ public:
 			// Logarithmic viscosity correction
 			////////////////////////////////////////////////////
 
-			const number gradD2 =
-				VecDot(gradD, gradD);
+			const number gradD2 = VecDot(gradD, gradD);
 
-			const number numerator =
-				H * gradD2;
+			const number numerator = H * gradD2;
 
-			const number denominator =
-				VecDot(gradL, gradD);
+			const number denominator = VecDot(gradL, gradD);
 
 			// Recover original viscosity for degenerate
 			// or invalid wall-distance gradients.
-			if(!std::isfinite(numerator) ||
-			   !std::isfinite(denominator) ||
-			   gradD2 <= 1.0e-12 ||
-			   numerator <= 0.0 ||
-			   denominator <= 1.0e-12 * numerator)
+			if(!std::isfinite(numerator) || !std::isfinite(denominator) || gradD2 <= 1.0e-12 || numerator <= 0.0 || denominator <= 1.0e-12 * numerator)
 				continue;
 
-			const number correction =
-				numerator / denominator;
+			const number correction = numerator / denominator;
 
-			if(std::isfinite(correction) &&
-			   correction > 0.0)
+			if(std::isfinite(correction) && correction > 0.0)
 			{
 				vValue[ip] = correction;
 			}

@@ -142,6 +142,10 @@ public:
 		m_omegaReactionIntegration = enable;
 		m_wallRoughness = roughness;
 	}
+	void set_omega_blending_correction(bool enable)
+	{
+		m_omegaBlendingCorrection = enable;
+	}
 	
 
 	/// Return selected turbulence model
@@ -282,6 +286,8 @@ protected:
 	
 	template <typename TElem, typename TFVGeom> number omega_reaction_weight( const TFVGeom& geo, size_t ip) const;
 	
+	template <typename TFVGeom> number omega_blending_value( const TFVGeom& geo, const LocalVector& u, size_t ip, number omegaIP) const;
+	
 	template <typename TElem, typename TFVGeom>
 	void lin_def_velocity_convection(const LocalVector& u, std::vector<std::vector<MathVector<dim> > > vvvLinDef[], const size_t nip);
 	
@@ -359,6 +365,7 @@ protected:
 	bool m_linearizeExportedViscosity = false;
 	bool m_fullStressProduction = false;
 	bool m_omegaReactionIntegration = false;
+	bool m_omegaBlendingCorrection = false;
 	
 
 private:
