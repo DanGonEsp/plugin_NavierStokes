@@ -147,6 +147,23 @@ public:
 		m_omegaBlendingCorrection = enable;
 	}
 	
+	void set_wall_omega_relaxation( number coefficient, number distance, number omegaRef)
+	{
+		UG_COND_THROW(
+			!std::isfinite(coefficient) ||
+			!std::isfinite(distance) ||
+			!std::isfinite(omegaRef) ||
+			coefficient < 0.0 ||
+			distance <= 0.0 ||
+			omegaRef <= 0.0,
+			"RANSTurbulenceFV1: "
+			"Invalid wall omega relaxation parameters.");
+
+		m_wallOmegaRelaxation = coefficient;
+		m_wallOmegaDistance = distance;
+		m_wallOmegaReference = omegaRef;
+	}
+	
 
 	/// Return selected turbulence model
 	TurbulenceModel model() const {return m_model;}
@@ -266,6 +283,8 @@ protected:
 
 	number solid_indicator(number volumeFraction) const;
 	
+	number wall_omega_relaxation_rate(size_t ip) const;
+	
 	number strain_rate_magnitude( const MathMatrix<dim, dim>& gradU) const;
 
 	number vorticity_magnitude( const MathMatrix<dim, dim>& gradU) const;
@@ -356,6 +375,11 @@ protected:
 	
 	// Roughness length for omega reaction integration.
 	number m_wallRoughness = 0.0;
+	
+	// Near-wall omega relaxation.
+	number m_wallOmegaRelaxation = 0.0;
+	number m_wallOmegaDistance = 0.0;
+	number m_wallOmegaReference = 1.0;
 	
 	bool m_linearizeTurbulentViscosity = true;
 	bool m_linearizeDestructionCoupling = true;

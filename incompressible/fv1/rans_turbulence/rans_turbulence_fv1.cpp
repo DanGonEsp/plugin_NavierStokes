@@ -666,6 +666,14 @@ add_jac_A_elem(LocalMatrix& J, const LocalVector& u, GridObject* elem, const Mat
 		}
 		
 		////////////////////////////////////////////////////////////
+		// Near-wall omega relaxation Jacobian
+		////////////////////////////////////////////////////////////
+
+		const number wallOmegaRate = wall_omega_relaxation_rate(ip);
+
+		J(_OMEGA_, co, _OMEGA_, co) += wallOmegaRate * volume;
+		
+		////////////////////////////////////////////////////////////
 		// Turbulence penalty Jacobian
 		////////////////////////////////////////////////////////////
 
@@ -944,6 +952,15 @@ add_def_A_elem( LocalVector& d, const LocalVector& u, GridObject* elem, const Ma
 		////////////////////////////////////////////////////////////
 		
 		d(_OMEGA_, co) += (omegaWeight*(destructionOmega - productionOmega) - crossDiffusionOmega) * volume;
+		
+		
+		////////////////////////////////////////////////////////////
+		// Near-wall omega relaxation
+		////////////////////////////////////////////////////////////
+
+		const number wallOmegaRate = wall_omega_relaxation_rate(ip);
+
+		d(_OMEGA_, co) += wallOmegaRate * (u(_OMEGA_, co) - m_wallOmegaReference) * volume;
 		
 		////////////////////////////////////////////////////////////
 		// SST sustaining terms
@@ -1397,6 +1414,26 @@ number RANSTurbulenceFV1<TDomain>::solid_indicator(number volumeFraction) const
 
 	const number s = (volumeFraction - m_interfaceValue)/(1.0 - m_interfaceValue);
 	return s*s*(3.0 - 2.0*s);
+}
+
+template <typename TDomain>
+number RANSTurbulenceFV1<TDomain>::wall_omega_relaxation_rate(size_t ip) const
+{
+	if(m_wallOmegaRelaxation <= 0.0)
+		return 0.0;
+
+	const number distance = std::max(m_imWallDistanceSCV[ip], 0.0);
+
+	const number h = m_wallOmegaDistance;
+
+	number weight = std::max( 0.0, 1.0 - std::abs(distance - h) / h);
+
+	if(m_imVolumeFractionSCV.data_given())
+	{
+		weight *= 1.0 - solid_indicator( m_imVolumeFractionSCV[ip]);
+	}
+
+	return m_wallOmegaRelaxation * m_wallOmegaReference * weight;
 }
 
 template <typename TDomain>
