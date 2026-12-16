@@ -185,6 +185,17 @@ static void DomainAlgebra(Registry& reg, string grp)
 			.set_construct_as_smart_pointer(true);
 		reg.add_class_to_group(name, "NodalVelocityGradientFV1", tag);
 	}
+	// LogarithmicWallNormalFV1
+	{
+		string name = string("LogarithmicWallNormalFV1").append(suffix);
+
+		typedef LogarithmicWallNormalFV1<TFct> T;
+		typedef CplUserData<MathVector<dim>, dim> TBase;
+		reg.add_class_<T, TBase>(name, grp).template add_constructor<void (*)(SmartPtr<NodalVelocityGradientFV1<TFct> >)>("Nodal velocity gradient")
+			.set_construct_as_smart_pointer(true);
+		reg.add_class_to_group(
+			name, "LogarithmicWallNormalFV1", tag);
+	}
     // ShearStressFV1
     {
         string name = string("ShearStressFV1").append(suffix);
@@ -475,9 +486,9 @@ static void Domain(Registry& reg, string grp)
 			.add_method("set_wall_distance",static_cast<void (T::*)(SmartPtr<CplUserData<number, dim> >)>(&T::set_wall_distance),"", "WallDistance")
 			#ifdef UG_FOR_LUA
 			.add_method("set_wall_distance",
-				static_cast<void (T::*)(const char*)>(&T::set_wall_distance),
-				"", "WallDistance")
+				static_cast<void (T::*)(const char*)>(&T::set_wall_distance), "", "WallDistance")
 			#endif
+			.add_method("set_wall_normal", &T::set_wall_normal)
 			.add_method("set_upwind",static_cast<void (T::*)(const std::string&)>(&T::set_upwind),"", "Upwind")
 			.add_method("set_linearize_turbulent_viscosity", &T::set_linearize_turbulent_viscosity)
 			.add_method("set_linearize_velocity_gradient_scv", &T::set_linearize_velocity_gradient_scv)
@@ -495,6 +506,7 @@ static void Domain(Registry& reg, string grp)
 			.add_method("set_omega_reaction_integration", &T::set_omega_reaction_integration)
 			.add_method("set_omega_blending_correction", &T::set_omega_blending_correction)
 			.add_method("set_wall_omega_relaxation",&T::set_wall_omega_relaxation)
+			.add_method("set_wall_omega_local_reference",&T::set_wall_omega_local_reference)
 			.add_method("turbulent_kinetic_energy",static_cast<SmartPtr<CplUserData<number, dim> > (T::*)()>(&T::turbulent_kinetic_energy))
 			.add_method("specific_dissipation_rate",static_cast<SmartPtr<CplUserData<number, dim> > (T::*)()>(&T::specific_dissipation_rate))
 			.add_method("turbulent_kinematic_viscosity", static_cast<SmartPtr<CplUserData<number, dim> > (T::*)()>(&T::turbulent_kinematic_viscosity))

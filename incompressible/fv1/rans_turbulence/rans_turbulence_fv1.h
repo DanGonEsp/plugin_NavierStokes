@@ -55,6 +55,11 @@ public:
 	#ifdef UG_FOR_LUA
 	void set_wall_distance(const char* luaFctName);
 	#endif
+	
+	void set_wall_normal( SmartPtr<CplUserData<MathVector<dim>, dim> > data)
+	{
+		m_imWallNormalSCV.set_data(data);
+	}
 
 	/// Set velocity field
 	void set_velocity(SmartPtr<CplUserData<MathVector<dim>, dim> > data);
@@ -163,6 +168,10 @@ public:
 		m_wallOmegaDistance = distance;
 		m_wallOmegaReference = omegaRef;
 	}
+	void set_wall_omega_local_reference(bool enable)
+	{
+		m_wallOmegaLocalReference = enable;
+	}
 	
 
 	/// Return selected turbulence model
@@ -188,10 +197,7 @@ public:
 
 	/// Prepare one element
 	template <typename TElem, typename TFVGeom>
-	void prep_elem(const LocalVector& u,
-				   GridObject* elem,
-				   const ReferenceObjectID roid,
-				   const MathVector<dim> vCornerCoords[]);
+	void prep_elem(const LocalVector& u, GridObject* elem, const ReferenceObjectID roid, const MathVector<dim> vCornerCoords[]);
 
 	/// Finish loop over elements of one type
 	template <typename TElem, typename TFVGeom>
@@ -199,37 +205,23 @@ public:
 
 	/// Stiffness Jacobian
 	template <typename TElem, typename TFVGeom>
-	void add_jac_A_elem(LocalMatrix& J,
-						const LocalVector& u,
-						GridObject* elem,
-						const MathVector<dim> vCornerCoords[]);
+	void add_jac_A_elem(LocalMatrix& J, const LocalVector& u, GridObject* elem, const MathVector<dim> vCornerCoords[]);
 
 	/// Mass Jacobian
 	template <typename TElem, typename TFVGeom>
-	void add_jac_M_elem(LocalMatrix& J,
-						const LocalVector& u,
-						GridObject* elem,
-						const MathVector<dim> vCornerCoords[]);
+	void add_jac_M_elem(LocalMatrix& J, const LocalVector& u, GridObject* elem, const MathVector<dim> vCornerCoords[]);
 
 	/// Stiffness defect
 	template <typename TElem, typename TFVGeom>
-	void add_def_A_elem(LocalVector& d,
-						const LocalVector& u,
-						GridObject* elem,
-						const MathVector<dim> vCornerCoords[]);
+	void add_def_A_elem(LocalVector& d, const LocalVector& u, GridObject* elem, const MathVector<dim> vCornerCoords[]);
 
 	/// Mass defect
 	template <typename TElem, typename TFVGeom>
-	void add_def_M_elem(LocalVector& d,
-						const LocalVector& u,
-						GridObject* elem,
-						const MathVector<dim> vCornerCoords[]);
+	void add_def_M_elem(LocalVector& d, const LocalVector& u, GridObject* elem, const MathVector<dim> vCornerCoords[]);
 
 	/// Right-hand side
 	template <typename TElem, typename TFVGeom>
-	void add_rhs_elem(LocalVector& d,
-					  GridObject* elem,
-					  const MathVector<dim> vCornerCoords[]);
+	void add_rhs_elem(LocalVector& d, GridObject* elem, const MathVector<dim> vCornerCoords[]);
 	
 	template <typename TElem, typename TFVGeom>
 	void ex_turbulent_kinematic_viscosity(number vValue[], const MathVector<dim> vGlobIP[], number time, int si, const LocalVector& u,
@@ -283,7 +275,7 @@ protected:
 
 	number solid_indicator(number volumeFraction) const;
 	
-	number wall_omega_relaxation_rate(size_t ip) const;
+	number wall_omega_relaxation_rate(size_t ip, number& omegaRef) const;
 	
 	number strain_rate_magnitude( const MathMatrix<dim, dim>& gradU) const;
 
@@ -341,6 +333,10 @@ protected:
 	/// WallDistance
 	DataImport<number, dim> m_imWallDistanceSCVF;
 	DataImport<number, dim> m_imWallDistanceSCV;
+	
+	// Wall-normal direction
+	DataImport<MathVector<dim>, dim> m_imWallNormalSCV;
+	
 	/// VolFraction
 	DataImport<number, dim> m_imVolumeFractionSCV;
 	/// Upwind method for convection of k and omega
@@ -380,6 +376,8 @@ protected:
 	number m_wallOmegaRelaxation = 0.0;
 	number m_wallOmegaDistance = 0.0;
 	number m_wallOmegaReference = 1.0;
+	
+	bool m_wallOmegaLocalReference = false;
 	
 	bool m_linearizeTurbulentViscosity = true;
 	bool m_linearizeDestructionCoupling = true;

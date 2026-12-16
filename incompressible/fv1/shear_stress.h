@@ -223,6 +223,56 @@ public:
 
 		m_wallMinDistance = distance;
 	}
+	template <int refDim>
+	void evaluate_wall_normal(MathVector<dim> vValue[], GridObject* elem, const MathVector<refDim> vLocIP[],const size_t nip) const
+	{
+		for(size_t ip = 0; ip < nip; ++ip)
+			VecSet(vValue[ip], 0.0);
+
+		if(!m_logWallCorrection || nip == 0)
+			return;
+
+		elem_type* element = dynamic_cast<elem_type*>(elem);
+
+		if(element == NULL)
+			return;
+
+		const ReferenceObjectID roid = elem->reference_object_id();
+
+		const size_t numVertices = element->num_vertices();
+
+		const LocalShapeFunctionSet<refDim>& trialSpace = LocalFiniteElementProvider::get<refDim>( roid, LFEID(LFEID::LAGRANGE, refDim, 1));
+
+		std::vector<number> shapes;
+
+		for(size_t ip = 0; ip < nip; ++ip)
+		{
+			trialSpace.shapes(shapes, vLocIP[ip]);
+
+			MathVector<dim> gradLog;
+			VecSet(gradLog, 0.0);
+
+			for(size_t sh = 0; sh < numVertices; ++sh)
+			{
+				Vertex* vrt = element->vertex(sh);
+
+				for(int b = 0; b < dim; ++b)
+				{
+					gradLog[b] += shapes[sh] * m_logGrad[b][vrt];
+				}
+			}
+
+			const number gradLogMag = VecTwoNorm(gradLog);
+
+			if(!std::isfinite(gradLogMag) || gradLogMag <= 1.0e-12)
+				continue;
+
+			for(int b = 0; b < dim; ++b)
+			{
+				vValue[ip][b] = gradLog[b] / gradLogMag;
+			}
+		}
+	}
 	
 	////////////////////////////////////////////////////////////////
 	// Interpolate the recovered tensor at FV1 integration points
@@ -430,11 +480,9 @@ public:
 
 		for(int si = 0; si < domain.subset_handler()->num_subsets(); ++si)
 		{
-			ElemIterator iter =
-				m_u->template begin<elem_type>(si);
+			ElemIterator iter = m_u->template begin<elem_type>(si);
 
-			ElemIterator iterEnd =
-				m_u->template end<elem_type>(si);
+			ElemIterator iterEnd = m_u->template end<elem_type>(si);
 
 			for(; iter != iterEnd; ++iter)
 			{
@@ -519,8 +567,7 @@ public:
 					{
 						for(int b = 0; b < dim; ++b)
 						{
-							m_grad[a][b][vVrt[i]] +=
-								gradU(a,b) * scvVol;
+							m_grad[a][b][vVrt[i]] += gradU(a,b) * scvVol;
 						}
 					}
 					
@@ -684,16 +731,88 @@ public:
 		return true;
 	}
 };
+////////////////////////////////////////////////////////////////////////////////
+// Wall-normal user data from the recovered logarithmic distance gradient
+////////////////////////////////////////////////////////////////////////////////
 
+template <typename TGridFunction>
+class LogarithmicWallNormalFV1 : public StdUserData<LogarithmicWallNormalFV1<TGridFunction>,MathVector<TGridFunction::dim>,TGridFunction::dim>
+{
+	static const int dim = TGridFunction::dim;
+
+private:
+
+	SmartPtr<NodalVelocityGradientFV1<TGridFunction> > m_spVelocityGradient;
+
+public:
+
+	LogarithmicWallNormalFV1( SmartPtr<NodalVelocityGradientFV1<TGridFunction> > spVelocityGradient)
+		: m_spVelocityGradient(spVelocityGradient)
+	{
+		UG_COND_THROW( !m_spVelocityGradient.valid(),
+			"LogarithmicWallNormalFV1: "
+			"Invalid nodal velocity gradient.");
+	}
+
+	template <int refDim>
+	void evaluate(
+		MathVector<dim> vValue[],
+		const MathVector<dim> vGlobIP[],
+		number time, int si, GridObject* elem,
+		const MathVector<dim> vCornerCoords[],
+		const MathVector<refDim> vLocIP[],
+		const size_t nip, LocalVector* u,
+		const MathMatrix<refDim, dim>* vJT = NULL) const
+	{
+		m_spVelocityGradient-> template evaluate_wall_normal<refDim>(vValue, elem, vLocIP, nip);
+	}
+
+	virtual void operator()( MathVector<dim>& value, const MathVector<dim>& globIP, number time, int si) const
+	{
+		UG_THROW("LogarithmicWallNormalFV1: Element required.");
+	}
+
+	virtual void operator()( MathVector<dim> vValue[], const MathVector<dim> vGlobIP[], number time, int si, const size_t nip) const
+	{
+		UG_THROW("LogarithmicWallNormalFV1: Element required.");
+	}
+
+	virtual void compute( LocalVector* u, GridObject* elem, const MathVector<dim> vCornerCoords[], bool bDeriv = false)
+	{
+		const int si = this->subset();
+
+		for(size_t s = 0; s < this->num_series(); ++s)
+		{
+			evaluate<dim>( this->values(s), this->ips(s), this->time(s), si, elem, vCornerCoords, this->template local_ips<dim>(s), this->num_ip(s), u);
+		}
+	}
+
+	virtual void compute( LocalVectorTimeSeries* u, GridObject* elem, const MathVector<dim> vCornerCoords[], bool bDeriv = false)
+	{
+		const int si = this->subset();
+
+		for(size_t s = 0; s < this->num_series(); ++s)
+		{
+			evaluate<dim>( this->values(s), this->ips(s), this->time(s), si, elem, vCornerCoords, this->template local_ips<dim>(s), this->num_ip(s), &(u->solution(this->time_point(s))));
+		}
+	}
+
+	virtual bool continuous() const
+	{
+		return true;
+	}
+
+	virtual bool requires_grid_fct() const
+	{
+		return true;
+	}
+};
 ////////////////////////////////////////////////////////////////////////////////
 // Logarithmic wall-function correction for momentum viscosity
 ////////////////////////////////////////////////////////////////////////////////
 
 template <int dim>
-class LogarithmicViscosityCorrectionFV1
-	: public StdUserData<
-		  LogarithmicViscosityCorrectionFV1<dim>,
-		  number, dim>
+class LogarithmicViscosityCorrectionFV1 : public StdUserData< LogarithmicViscosityCorrectionFV1<dim>, number, dim>
 {
 private:
 

@@ -64,6 +64,7 @@ init(const std::string& functions)
 	m_imKinViscositySCV.set_comp_lin_defect(false);
 	m_imWallDistanceSCVF.set_comp_lin_defect(false);
 	m_imWallDistanceSCV.set_comp_lin_defect(false);
+	m_imWallNormalSCV.set_comp_lin_defect(false);
 	
 	m_imVolumeFractionSCV.set_comp_lin_defect(false);
 
@@ -74,6 +75,7 @@ init(const std::string& functions)
 	this->register_import(m_imKinViscositySCV);
 	this->register_import(m_imWallDistanceSCVF);
 	this->register_import(m_imWallDistanceSCV);
+	this->register_import(m_imWallNormalSCV);
 	this->register_import(m_imVolumeFractionSCV);
 
 	register_all_funcs(false);
@@ -278,6 +280,9 @@ prep_elem_loop(const ReferenceObjectID roid, const int si)
 		m_imKinViscositySCV.template set_local_ips<refDim>(vSCVip, numSCVip);
 		m_imWallDistanceSCV.template set_local_ips<refDim>(vSCVip, numSCVip);
 		
+		if(m_imWallNormalSCV.data_given())
+			m_imWallNormalSCV.template set_local_ips<refDim>(vSCVip, numSCVip);
+		
 		if(m_imVolumeFractionSCV.data_given())
 			m_imVolumeFractionSCV.template set_local_ips<refDim>(vSCVip, numSCVip);
 		
@@ -313,6 +318,8 @@ prep_elem(const LocalVector& u, GridObject* elem, const ReferenceObjectID roid, 
 	m_imVelocityGradientSCV.set_global_ips(vSCVip, numSCVip);
 	m_imKinViscositySCV.set_global_ips(vSCVip, numSCVip);
 	m_imWallDistanceSCV.set_global_ips(vSCVip, numSCVip);
+	if(m_imWallNormalSCV.data_given())
+		m_imWallNormalSCV.set_global_ips(vSCVip, numSCVip);
 	
 	if(m_imVolumeFractionSCV.data_given())
 		m_imVolumeFractionSCV.set_global_ips(vSCVip, numSCVip);
@@ -669,7 +676,9 @@ add_jac_A_elem(LocalMatrix& J, const LocalVector& u, GridObject* elem, const Mat
 		// Near-wall omega relaxation Jacobian
 		////////////////////////////////////////////////////////////
 
-		const number wallOmegaRate = wall_omega_relaxation_rate(ip);
+		number omegaRef;
+
+		const number wallOmegaRate = wall_omega_relaxation_rate(ip, omegaRef);
 
 		J(_OMEGA_, co, _OMEGA_, co) += wallOmegaRate * volume;
 		
@@ -958,9 +967,11 @@ add_def_A_elem( LocalVector& d, const LocalVector& u, GridObject* elem, const Ma
 		// Near-wall omega relaxation
 		////////////////////////////////////////////////////////////
 
-		const number wallOmegaRate = wall_omega_relaxation_rate(ip);
+		number omegaRef;
 
-		d(_OMEGA_, co) += wallOmegaRate * (u(_OMEGA_, co) - m_wallOmegaReference) * volume;
+		const number wallOmegaRate = wall_omega_relaxation_rate(ip, omegaRef);
+
+		d(_OMEGA_, co) += wallOmegaRate * (u(_OMEGA_, co) - omegaRef) * volume;
 		
 		////////////////////////////////////////////////////////////
 		// SST sustaining terms
@@ -1417,8 +1428,10 @@ number RANSTurbulenceFV1<TDomain>::solid_indicator(number volumeFraction) const
 }
 
 template <typename TDomain>
-number RANSTurbulenceFV1<TDomain>::wall_omega_relaxation_rate(size_t ip) const
+number RANSTurbulenceFV1<TDomain>::wall_omega_relaxation_rate(size_t ip, number& omegaRef) const
 {
+	omegaRef = m_wallOmegaReference;
+
 	if(m_wallOmegaRelaxation <= 0.0)
 		return 0.0;
 
@@ -1426,14 +1439,87 @@ number RANSTurbulenceFV1<TDomain>::wall_omega_relaxation_rate(size_t ip) const
 
 	const number h = m_wallOmegaDistance;
 
-	number weight = std::max( 0.0, 1.0 - std::abs(distance - h) / h);
+	number weight = std::max(0.0, std::min(1.0, 2.0 - distance / h));
 
 	if(m_imVolumeFractionSCV.data_given())
 	{
-		weight *= 1.0 - solid_indicator( m_imVolumeFractionSCV[ip]);
+		weight *= 1.0 - solid_indicator(m_imVolumeFractionSCV[ip]);
 	}
 
-	return m_wallOmegaRelaxation * m_wallOmegaReference * weight;
+	if(weight <= 0.0)
+		return 0.0;
+
+	////////////////////////////////////////////////////////////
+	// Local omega reference based on wall-normal tangential shear
+	////////////////////////////////////////////////////////////
+
+	if(m_wallOmegaLocalReference)
+	{
+		const MathMatrix<dim, dim>& gradU = m_imVelocityGradientSCV[ip];
+
+		////////////////////////////////////////////////////////////
+		// Wall-normal direction
+		////////////////////////////////////////////////////////////
+
+		MathVector<dim> normal;
+		VecSet(normal, 0.0);
+
+		if(m_imWallNormalSCV.data_given())
+		{
+			normal = m_imWallNormalSCV[ip];
+
+			const number normalMag = VecTwoNorm(normal);
+
+			if(!std::isfinite(normalMag) || normalMag <= 1.0e-12)
+				return 0.0;
+
+			for(int b = 0; b < dim; ++b)
+				normal[b] /= normalMag;
+		}
+		else
+		{
+			// Recover the original horizontal-wall formulation.
+			normal[dim - 1] = 1.0;
+			UG_THROW("RANSTurbulenceFV1:Wall Normal have not been set and required");
+		}
+
+		////////////////////////////////////////////////////////////
+		// Wall-normal velocity derivative: q = G * n
+		////////////////////////////////////////////////////////////
+
+		MathVector<dim> q;
+		VecSet(q, 0.0);
+
+		for(int a = 0; a < dim; ++a)
+		{
+			for(int b = 0; b < dim; ++b)
+			{
+				q[a] += gradU(a,b) * normal[b];
+			}
+		}
+
+		////////////////////////////////////////////////////////////
+		// Tangential projection: q = (I - n*n^T) * G * n
+		////////////////////////////////////////////////////////////
+
+		const number qNormal = VecDot(q, normal);
+
+		for(int a = 0; a < dim; ++a)
+			q[a] -= qNormal * normal[a];
+
+		const number tangentialShear = VecTwoNorm(q);
+
+		omegaRef = tangentialShear / std::sqrt(m_betaStar);
+
+		UG_COND_THROW( !std::isfinite(omegaRef), "RANSTurbulenceFV1: " "Invalid local wall omega reference.");
+	}
+	else
+	{
+		omegaRef *= (h + m_wallRoughness) /
+					(std::max(distance, h) + m_wallRoughness);
+	}
+
+	return m_wallOmegaRelaxation * omegaRef * weight;
 }
 
 template <typename TDomain>
