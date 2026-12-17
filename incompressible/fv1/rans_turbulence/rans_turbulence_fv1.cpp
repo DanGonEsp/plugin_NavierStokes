@@ -973,6 +973,15 @@ add_def_A_elem( LocalVector& d, const LocalVector& u, GridObject* elem, const Ma
 
 		d(_OMEGA_, co) += wallOmegaRate * (u(_OMEGA_, co) - omegaRef) * volume;
 		
+		
+		////////////////////////////////////////////////////////////
+		// Near-wall omega correction
+		////////////////////////////////////////////////////////////
+		
+		const number wallOmegaCorrection = wall_omega_equilibrium_correction(ip, omegaRef);
+		
+		d(_OMEGA_, co) -= wallOmegaCorrection * volume;
+		
 		////////////////////////////////////////////////////////////
 		// SST sustaining terms
 		////////////////////////////////////////////////////////////
@@ -1043,6 +1052,19 @@ omega_reaction_weight(const TFVGeom& geo, size_t ip) const
 {
 	if(!m_omegaReactionIntegration)
 		return 1.0;
+	
+	// Keep standard reaction integration at the wall
+	// and first matching node when the equilibrium
+	// correction is active.
+	if(m_wallOmegaEquilibriumCorrection)
+	{
+		const number h = m_wallOmegaDistance;
+		const number distance = std::max(m_imWallDistanceSCV[ip], 0.0);
+
+		if(distance <= h * (1.0 + 1.0e-8))
+			return 1.0;
+	}
+
 
 	typedef typename reference_element_traits<TElem> ::reference_element_type ref_elem_type;
 
@@ -1520,6 +1542,69 @@ number RANSTurbulenceFV1<TDomain>::wall_omega_relaxation_rate(size_t ip, number&
 	}
 
 	return m_wallOmegaRelaxation * omegaRef * weight;
+}
+
+template <typename TDomain>
+number RANSTurbulenceFV1<TDomain>::
+wall_omega_equilibrium_correction(size_t ip, number omegaRef) const
+{
+	if(!m_wallOmegaEquilibriumCorrection)
+		return 0.0;
+
+	if(m_wallOmegaRelaxation <= 0.0)
+		return 0.0;
+
+	const number h = m_wallOmegaDistance;
+
+	const number z0 = m_wallRoughness;
+
+	const number distance = std::max(m_imWallDistanceSCV[ip], 0.0);
+
+	const number tol = 1.0e-8 * h;
+
+	// Temporary correction for the aligned flat-wall mesh.
+	// Only the wall and first interior nodes are corrected.
+
+	if(distance > tol && std::abs(distance - h) > tol)
+		return 0.0;
+
+	if(m_imVolumeFractionSCV.data_given())
+	{
+		if(m_imVolumeFractionSCV[ip] > 1.0e-12)
+			return 0.0;
+	}
+
+	if(omegaRef <= 0.0)
+		return 0.0;
+
+	const number W = omegaRef;
+
+	////////////////////////////////////////////////////////////
+	// Missing equilibrium reaction-diffusion balance
+	////////////////////////////////////////////////////////////
+
+	const number reactionCoefficient = m_beta1 - m_gamma1 * m_betaStar;
+
+	number correction = reactionCoefficient * W * W;
+
+	////////////////////////////////////////////////////////////
+	// Additional outgoing diffusion at the first interior node
+	////////////////////////////////////////////////////////////
+
+	if(std::abs(distance - h) <= tol)
+	{
+		const number W2 = W * (h + z0) / (2.0 * h + z0);
+
+		const number kRef = reactionCoefficient / m_sigmaOmega1 * (h + z0) * (h + z0) * W * W;
+
+		const number nuTRef = 2.0 * kRef / (W + W2);
+
+		const number nuEff = m_imKinViscositySCV[ip] + m_sigmaOmega1 * nuTRef;
+
+		correction += nuEff * (W - W2) / (h * h);
+	}
+
+	return correction;
 }
 
 template <typename TDomain>

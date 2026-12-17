@@ -172,6 +172,10 @@ public:
 	{
 		m_wallOmegaLocalReference = enable;
 	}
+	void set_wall_omega_equilibrium_correction(bool enable)
+	{
+		m_wallOmegaEquilibriumCorrection = enable;
+	}
 	
 
 	/// Return selected turbulence model
@@ -277,6 +281,8 @@ protected:
 	
 	number wall_omega_relaxation_rate(size_t ip, number& omegaRef) const;
 	
+	number wall_omega_equilibrium_correction(size_t ip, number omegaRef) const;
+	
 	number strain_rate_magnitude( const MathMatrix<dim, dim>& gradU) const;
 
 	number vorticity_magnitude( const MathMatrix<dim, dim>& gradU) const;
@@ -378,6 +384,8 @@ protected:
 	number m_wallOmegaReference = 1.0;
 	
 	bool m_wallOmegaLocalReference = false;
+	
+	bool m_wallOmegaEquilibriumCorrection = false;
 	
 	bool m_linearizeTurbulentViscosity = true;
 	bool m_linearizeDestructionCoupling = true;
