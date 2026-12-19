@@ -24,15 +24,22 @@ class RANSTurbulenceOutflowFV1 : public IElemDisc<TDomain>
 public:
 	static const int dim = TDomain::dim;
 
-	// Functions must be ordered: k, omega.
-	RANSTurbulenceOutflowFV1(const std::vector<std::string>& functions,
-							 const std::vector<std::string>& subsets)
-		: base_type(functions, subsets)
+	RANSTurbulenceOutflowFV1(SmartPtr<RANSTurbulenceFV1<TDomain> > spMaster)
+		:base_type(spMaster->symb_fcts(),spMaster->symb_subsets()),m_spMaster(spMaster)
 	{
-		if(functions.size() != 2)
-			UG_THROW("RANSTurbulenceOutflowFV1: Expected exactly k and omega.");
+		if(this->num_fct() != 2)
+			UG_THROW("RANSTurbulenceOutflowFV1: "
+					 "Expected exactly k and omega.");
+
 		m_imVelocity.set_comp_lin_defect(false);
+		m_imDensity.set_comp_lin_defect(false);
+
 		this->register_import(m_imVelocity);
+		this->register_import(m_imDensity);
+
+		// Initialize imports from the master discretization
+		m_imDensity.set_data(spMaster->density());
+
 		register_all_funcs(false);
 	}
 
@@ -64,9 +71,12 @@ private:
 	static const size_t _K_ = 0;
 	static const size_t _OMEGA_ = 1;
 	DataImport<MathVector<dim>, dim> m_imVelocity;
+	DataImport<number, dim> m_imDensity;
 	std::vector<MathVector<dim> > m_vLocIP, m_vGloIP;
 	std::vector<std::string> m_scheduledSubsets;
 	std::vector<int> m_boundarySubsets;
+	/// Master turbulence discretization
+	SmartPtr<RANSTurbulenceFV1<TDomain> > m_spMaster;
 
 	void extract_scheduled_data()
 	{
@@ -93,6 +103,8 @@ private:
 		TFVGeom& geo = GeomProvider<TFVGeom>::get();
 		if(!m_imVelocity.data_given())
 			UG_THROW("RANSTurbulenceOutflowFV1: Velocity has not been set.");
+		if(!m_imDensity.data_given())
+			UG_THROW("RANSTurbulenceOutflowFV1: Density has not been set.");
 		extract_scheduled_data();
 		for(size_t j = 0; j < m_boundarySubsets.size(); ++j)
 			geo.add_boundary_subset(m_boundarySubsets[j]);
@@ -124,6 +136,9 @@ private:
 		// Reset imports even for elements without boundary faces.
 		m_imVelocity.template set_local_ips<dim>(m_vLocIP.empty() ? NULL : &m_vLocIP[0], m_vLocIP.size());
 		m_imVelocity.set_global_ips( m_vGloIP.empty() ? NULL : &m_vGloIP[0], m_vGloIP.size());
+		
+		m_imDensity.template set_local_ips<dim>(m_vLocIP.empty() ? NULL : &m_vLocIP[0], m_vLocIP.size());
+		m_imDensity.set_global_ips( m_vGloIP.empty() ? NULL : &m_vGloIP[0], m_vGloIP.size());
 	}
 
 	template <typename TElem, typename TFVGeom>
@@ -150,10 +165,9 @@ private:
 			{
 				const BF& bf = faces[b];
 				const size_t co = bf.node_id();
-				const number flux = std::max(
-					VecDot(m_imVelocity[ip], bf.normal()), number(0.0));
-				d(_K_, co) += flux * u(_K_, co);
-				d(_OMEGA_, co) += flux * u(_OMEGA_, co);
+				const number Massflux = m_imDensity[ip] * std::max(VecDot(m_imVelocity[ip], bf.normal()), number(0.0));
+				d(_K_, co) += Massflux * u(_K_, co);
+				d(_OMEGA_, co) += Massflux * u(_OMEGA_, co);
 			}
 		}
 		// Zero diffusive normal flux: no additional diffusion term.
@@ -175,11 +189,10 @@ private:
 			{
 				const BF& bf = faces[b];
 				const size_t co = bf.node_id();
-				const number flux = std::max(
-					VecDot(m_imVelocity[ip], bf.normal()), number(0.0));
+				const number Massflux = m_imDensity[ip] * std::max(VecDot(m_imVelocity[ip], bf.normal()), number(0.0));
 				// Frozen normal velocity: diagonal scalar derivatives only.
-				J(_K_, co, _K_, co) += flux;
-				J(_OMEGA_, co, _OMEGA_, co) += flux;
+				J(_K_, co, _K_, co) += Massflux;
+				J(_OMEGA_, co, _OMEGA_, co) += Massflux;
 			}
 		}
 	}

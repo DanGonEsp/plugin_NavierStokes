@@ -483,6 +483,8 @@ static void Domain(Registry& reg, string grp)
 			#endif
 			.add_method("set_kinematic_viscosity",static_cast<void (T::*)(SmartPtr<CplUserData<number, dim> >)>(&T::set_kinematic_viscosity),"", "KinematicViscosity")
 			.add_method("set_kinematic_viscosity",static_cast<void (T::*)(number)>(&T::set_kinematic_viscosity),"", "KinematicViscosity")
+			.add_method("set_density", static_cast<void (T::*)(SmartPtr<CplUserData<number, dim> >)>(&T::set_density))
+			.add_method("set_density",static_cast<void (T::*)(number)>(&T::set_density))
 			.add_method("set_wall_distance",static_cast<void (T::*)(SmartPtr<CplUserData<number, dim> >)>(&T::set_wall_distance),"", "WallDistance")
 			#ifdef UG_FOR_LUA
 			.add_method("set_wall_distance",
@@ -525,15 +527,10 @@ static void Domain(Registry& reg, string grp)
 			string("RANSTurbulenceOutflowFV1").append(suffix);
 
 		reg.add_class_<T, TBase>(name, grp)
-			.template add_constructor<
-				void (*)(
-					const std::vector<std::string>&,
-					const std::vector<std::string>&)
-			>("Functions#Subset(s)")
+			.template add_constructor<void (*)(SmartPtr<RANSTurbulenceFV1<TDomain> >)>("Master")
 			.add_method("add", &T::add)
 			.add_method("set_velocity", &T::set_velocity)
 			.set_construct_as_smart_pointer(true);
-
 		reg.add_class_to_group(
 			name, "RANSTurbulenceOutflowFV1", tag);
 	}

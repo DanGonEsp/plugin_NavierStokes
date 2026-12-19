@@ -76,6 +76,13 @@ public:
 	void set_kinematic_viscosity(SmartPtr<CplUserData<number, dim> > data);
 	void set_kinematic_viscosity(number viscosity);
 	
+	/// Set density
+	void set_density(SmartPtr<CplUserData<number, dim> > data);
+	void set_density(number density);
+	
+	/// Return density user data
+	SmartPtr<CplUserData<number, dim> > density() { return m_imDensitySCVF.user_data();}
+	
 	/// Set volume fraction for damping k and omega
 	void set_volume_fraction(SmartPtr<CplUserData<number, dim> > data);
 	
@@ -333,6 +340,10 @@ protected:
 	/// Velocity grad u
 	DataImport<MathMatrix<dim, dim>, dim> m_imVelocityGradientSCVF;
 	DataImport<MathMatrix<dim, dim>, dim> m_imVelocityGradientSCV;
+	/// Density
+	DataImport<number, dim> m_imDensitySCVF;
+	DataImport<number, dim> m_imDensitySCV;
+	DataImport<number, dim> m_imDensitySCV_A;
 	/// Molecular kinematic viscosity nu
 	DataImport<number, dim> m_imKinViscositySCVF;
 	DataImport<number, dim> m_imKinViscositySCV;
