@@ -100,7 +100,6 @@ public:
 
 	/// Select turbulence model
 	void set_model(TurbulenceModel model);
-	
 	void set_linearize_turbulent_viscosity(bool enabled) {m_linearizeTurbulentViscosity = enabled;}
 	void set_linearize_f2(bool enabled) {m_linearizeF2InTurbulentViscosity = enabled;}
 	void set_linearize_destruction_coupling(bool enabled) {m_linearizeDestructionCoupling = enabled;}
@@ -183,6 +182,16 @@ public:
 	{
 		m_wallOmegaEquilibriumCorrection = enable;
 	}
+	void set_use_max_viscosity(bool enable)
+	{
+		m_useMaxViscosity = enable;
+	}
+	void set_use_max_diffusion(bool enable)
+	{
+		m_useMaxDiffusion = enable;
+	}
+	/// Logarithmic viscosity correction
+	void set_log_viscosity_correction( SmartPtr<CplUserData<number, dim> > data);
 	
 
 	/// Return selected turbulence model
@@ -235,7 +244,7 @@ public:
 	void add_rhs_elem(LocalVector& d, GridObject* elem, const MathVector<dim> vCornerCoords[]);
 	
 	template <typename TElem, typename TFVGeom>
-	void ex_turbulent_kinematic_viscosity(number vValue[], const MathVector<dim> vGlobIP[], number time, int si, const LocalVector& u,
+	void ex_turbulent_dynamic_viscosity(number vValue[], const MathVector<dim> vGlobIP[], number time, int si, const LocalVector& u,
 		GridObject* elem, const MathVector<dim> vCornerCoords[], const MathVector<TFVGeom::dim> vLocIP[], const size_t nip, bool bDeriv, std::vector<std::vector<number> > vvvDeriv[]);
 	
 	template <typename TElem, typename TFVGeom>
@@ -248,10 +257,10 @@ public:
 	void ex_sst_diagnostic( number vValue[], const MathVector<dim> vGlobIP[], number time, int si, const LocalVector& u, GridObject* elem, const MathVector<dim> vCornerCoords[], const MathVector<TFVGeom::dim> vLocIP[], const size_t nip, bool bDeriv,
 		std::vector<std::vector<number> > vvvDeriv[]);
 	
-	number evaluate_turbulent_kinematic_viscosity(number k, number omega, const MathMatrix<dim, dim>& gradU, number nu, number wallDistance) const;
+	number evaluate_turbulent_dynamic_viscosity( number k, number omega, const MathMatrix<dim, dim>& gradU, number nu, number wallDistance, number rho, number correction) const;
 	
 	/// Return turbulent kinematic viscosity
-	SmartPtr<CplUserData<number, dim> > turbulent_kinematic_viscosity() {return m_exTurbulentKinViscosity;}
+	SmartPtr<CplUserData<number, dim> > turbulent_dynamic_viscosity() {return m_exTurbDynamicViscosity;}
 	
 	enum SSTDiagnostic
 	{
@@ -302,7 +311,7 @@ protected:
 	
 	number blend_sst_coefficient(number F1, number innerValue, number outerValue) const;
 	
-	number cross_diffusion_CD(number omega, const MathVector<dim>& gradK, const MathVector<dim>& gradOmega) const;
+	number cross_diffusion_CD( number omega, const MathVector<dim>& gradK, const MathVector<dim>& gradOmega, number rho) const;
 	
 	number cross_diffusion_omega(number F1, number omega, const MathVector<dim>& gradK, const MathVector<dim>& gradOmega) const;
 	
@@ -326,7 +335,7 @@ protected:
 	
 	
 	/// Export for turbulent kinematic viscosity
-	SmartPtr<DataExport<number, dim> > m_exTurbulentKinViscosity;
+	SmartPtr<DataExport<number, dim> > m_exTurbDynamicViscosity;
 	/// Export of k
 	SmartPtr<DataExport<number, dim> > m_exK;
 	/// Export of omega
@@ -353,6 +362,9 @@ protected:
 	
 	// Wall-normal direction
 	DataImport<MathVector<dim>, dim> m_imWallNormalSCV;
+	
+	/// Optional logarithmic viscosity correction
+	SmartPtr<CplUserData<number, dim> > m_spLogViscosityCorrection;
 	
 	/// VolFraction
 	DataImport<number, dim> m_imVolumeFractionSCV;
@@ -407,6 +419,10 @@ protected:
 	bool m_fullStressProduction = false;
 	bool m_omegaReactionIntegration = false;
 	bool m_omegaBlendingCorrection = false;
+	
+	/// Maximum viscosity formulation
+	bool m_useMaxViscosity = false;
+	bool m_useMaxDiffusion = false;
 	
 
 private:

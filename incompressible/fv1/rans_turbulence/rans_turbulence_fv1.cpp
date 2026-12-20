@@ -46,7 +46,7 @@ init(const std::string& functions)
 	if(this->num_fct() != 2)
 		UG_THROW("RANSTurbulenceFV1: Exactly two symbolic functions are required: k and omega.");
 
-	m_exTurbulentKinViscosity = make_sp(new DataExport<number, dim>(functions.c_str()));
+	m_exTurbDynamicViscosity = make_sp(new DataExport<number, dim>(functions.c_str()));
 	m_exK = make_sp(new DataExport<number, dim>(functions.c_str()));
 	m_exOmega = make_sp(new DataExport<number, dim>(functions.c_str()));
 	
@@ -132,7 +132,7 @@ set_velocity_gradient(SmartPtr<CplUserData<MathMatrix<dim, dim>, dim> > data)
 	m_imVelocityGradientSCVF.set_data(data);
 	m_imVelocityGradientSCV.set_data(data);
 	
-	m_exTurbulentKinViscosity->add_needed_data(data);
+	m_exTurbDynamicViscosity->add_needed_data(data);
 	
 	for(int i = 0; i < SST_NUM_DIAGNOSTICS; ++i)
 		m_exSSTDiagnostic[i]->add_needed_data(data);
@@ -168,10 +168,26 @@ void RANSTurbulenceFV1<TDomain>::set_density(SmartPtr<CplUserData<number, dim> >
 {
 	UG_COND_THROW(data.invalid(),
 		"RANSTurbulenceFV1: Invalid density data.");
+	
+	if(m_imDensitySCVF.data_given())
+	{
+		m_exTurbDynamicViscosity->remove_needed_data(m_imDensitySCVF.user_data());
+		
+		for(int i = 0; i < SST_NUM_DIAGNOSTICS; ++i)
+		{
+			m_exSSTDiagnostic[i]->remove_needed_data(
+				m_imDensitySCVF.user_data());
+		}
+	}
 
 	m_imDensitySCVF.set_data(data);
 	m_imDensitySCV.set_data(data);
 	m_imDensitySCV_A.set_data(data);
+
+	m_exTurbDynamicViscosity->add_needed_data(data);
+	
+	for(int i = 0; i < SST_NUM_DIAGNOSTICS; ++i)
+		m_exSSTDiagnostic[i]->add_needed_data(data);
 }
 
 template <typename TDomain>
@@ -189,7 +205,7 @@ set_kinematic_viscosity(SmartPtr<CplUserData<number, dim> > data)
 	m_imKinViscositySCVF.set_data(data);
 	m_imKinViscositySCV.set_data(data);
 	
-	m_exTurbulentKinViscosity->add_needed_data(data);
+	m_exTurbDynamicViscosity->add_needed_data(data);
 	
 	for(int i = 0; i < SST_NUM_DIAGNOSTICS; ++i)
 		m_exSSTDiagnostic[i]->add_needed_data(data);
@@ -209,7 +225,7 @@ set_wall_distance(SmartPtr<CplUserData<number, dim> > data)
 	m_imWallDistanceSCVF.set_data(data);
 	m_imWallDistanceSCV.set_data(data);
 	
-	m_exTurbulentKinViscosity->add_needed_data(data);
+	m_exTurbDynamicViscosity->add_needed_data(data);
 	
 	for(int i = 0; i < SST_NUM_DIAGNOSTICS; ++i)
 		m_exSSTDiagnostic[i]->add_needed_data(data);
@@ -221,6 +237,23 @@ void RANSTurbulenceFV1<TDomain>::set_wall_distance(const char* luaFctName)
 	set_wall_distance(make_sp(new LuaUserData<number, dim>(luaFctName)));
 }
 #endif
+
+template <typename TDomain>
+void RANSTurbulenceFV1<TDomain>::
+set_log_viscosity_correction(SmartPtr<CplUserData<number, dim> > data)
+{
+	UG_COND_THROW(data.invalid(),
+		"RANSTurbulenceFV1: Invalid viscosity correction.");
+
+	if(m_spLogViscosityCorrection.valid())
+	{
+		m_exTurbDynamicViscosity->remove_needed_data(m_spLogViscosityCorrection);
+	}
+
+	m_spLogViscosityCorrection = data;
+
+	m_exTurbDynamicViscosity->add_needed_data(data);
+}
 
 template <typename TDomain>
 void RANSTurbulenceFV1<TDomain>::set_volume_fraction(SmartPtr<CplUserData<number, dim> > data)
@@ -429,7 +462,7 @@ add_jac_A_elem(LocalMatrix& J, const LocalVector& u, GridObject* elem, const Mat
 		////////////////////////////////////////////////////////////
 		
 		const number omegaBlend = omega_blending_value(geo, u, ip, omegaIP);
-		const number CDkw = cross_diffusion_CD(omegaIP, gradK, gradOmega);
+		const number CDkw = cross_diffusion_CD(omegaIP, gradK, gradOmega, m_imDensitySCVF[ip]);
 		const number F1 = blending_function_F1( kIP, omegaBlend, m_imKinViscositySCVF[ip], m_imWallDistanceSCVF[ip], CDkw);
 		const number F2 = blending_function_F2(kIP, omegaIP, m_imKinViscositySCVF[ip], m_imWallDistanceSCVF[ip]);
 		
@@ -450,13 +483,18 @@ add_jac_A_elem(LocalMatrix& J, const LocalVector& u, GridObject* elem, const Mat
 		const number sigmaK = blend_sst_coefficient(F1, m_sigmaK1, m_sigmaK2);
 		const number sigmaOmega = blend_sst_coefficient(F1, m_sigmaOmega1, m_sigmaOmega2);
 		
-		const number muEffK = rho * (m_imKinViscositySCVF[ip] + sigmaK * nuT);
-		const number muEffOmega = rho * (m_imKinViscositySCVF[ip] + sigmaOmega * nuT);
+		const number nu = m_imKinViscositySCVF[ip];
+		const number muEffK = rho * ( m_useMaxDiffusion ? std::max(nu, sigmaK * nuT) : nu + sigmaK * nuT);
+		const number muEffOmega = rho * ( m_useMaxDiffusion ? std::max(nu, sigmaOmega * nuT) : nu + sigmaOmega * nuT);
+		
+		const number sigmaKJac = (!m_useMaxDiffusion || sigmaK * nuT > nu) ? sigmaK : 0.0;
+		const number sigmaOmegaJac = (!m_useMaxDiffusion || sigmaOmega * nuT > nu) ? sigmaOmega : 0.0;
 		
 		number dNuT_dKIP = 0.0;
 		number dNuT_dOmegaIP = 0.0;
 
-		if(m_linearizeTurbulentViscosity) turbulent_viscosity_derivatives(dNuT_dKIP, dNuT_dOmegaIP, kIP, omegaIP, strainMag, F2, m_imKinViscositySCVF[ip], m_imWallDistanceSCVF[ip]);
+		if(m_linearizeTurbulentViscosity)
+			turbulent_viscosity_derivatives(dNuT_dKIP, dNuT_dOmegaIP, kIP, omegaIP, strainMag, F2, m_imKinViscositySCVF[ip], m_imWallDistanceSCVF[ip]);
 		
 		
 		////////////////////////////////////////////////////////////
@@ -493,28 +531,28 @@ add_jac_A_elem(LocalMatrix& J, const LocalVector& u, GridObject* elem, const Mat
 			
 			if(m_linearizeTurbulentViscosity)
 			{
-				const number dNuEffK_dK = rho * sigmaK * dNuT_dKIP * scvf.shape(sh);
+				const number dNuEffK_dK = rho * sigmaKJac * dNuT_dKIP * scvf.shape(sh);
 				const number diffFluxKK = -dNuEffK_dK * VecDot(gradK, scvf.normal());
 
 				J(_K_, scvf.from(), _K_, sh) += diffFluxKK;
 				J(_K_, scvf.to(), _K_, sh) -= diffFluxKK;
 
 
-				const number dNuEffK_dOmega = rho * sigmaK * dNuT_dOmegaIP * scvf.shape(sh);
+				const number dNuEffK_dOmega = rho * sigmaKJac * dNuT_dOmegaIP * scvf.shape(sh);
 				const number diffFluxKOmega = -dNuEffK_dOmega * VecDot(gradK, scvf.normal());
 
 				J(_K_, scvf.from(), _OMEGA_, sh) += diffFluxKOmega;
 				J(_K_, scvf.to(), _OMEGA_, sh) -= diffFluxKOmega;
 
 
-				const number dNuEffOmega_dK = rho * sigmaOmega * dNuT_dKIP * scvf.shape(sh);
+				const number dNuEffOmega_dK = rho * sigmaOmegaJac * dNuT_dKIP * scvf.shape(sh);
 				const number diffFluxOmegaK = -dNuEffOmega_dK * VecDot(gradOmega, scvf.normal());
 
 				J(_OMEGA_, scvf.from(), _K_, sh) += diffFluxOmegaK;
 				J(_OMEGA_, scvf.to(), _K_, sh) -= diffFluxOmegaK;
 
 
-				const number dNuEffOmega_dOmega = rho * sigmaOmega * dNuT_dOmegaIP * scvf.shape(sh);
+				const number dNuEffOmega_dOmega = rho * sigmaOmegaJac * dNuT_dOmegaIP * scvf.shape(sh);
 				const number diffFluxOmegaOmegaCoeff = -dNuEffOmega_dOmega * VecDot(gradOmega, scvf.normal());
 
 				J(_OMEGA_, scvf.from(), _OMEGA_, sh) += diffFluxOmegaOmegaCoeff;
@@ -577,7 +615,7 @@ add_jac_A_elem(LocalMatrix& J, const LocalVector& u, GridObject* elem, const Mat
 		////////////////////////////////////////////////////////////
 	
 		
-		const number CDkw = cross_diffusion_CD(omega, gradK, gradOmega);
+		const number CDkw = cross_diffusion_CD(omega, gradK, gradOmega, m_imDensitySCV_A[ip]);
 		const number F1 = blending_function_F1(k, omega, m_imKinViscositySCV[ip], m_imWallDistanceSCV[ip], CDkw);
 		const number beta = blend_sst_coefficient(F1, m_beta1, m_beta2);
 		
@@ -821,7 +859,7 @@ add_def_A_elem( LocalVector& d, const LocalVector& u, GridObject* elem, const Ma
 		// Evaluate SST blending functions
 		////////////////////////////////////////////////////////////
 		const number omegaBlend = omega_blending_value(geo, u, ip, omegaIP);
-		const number CDkw = cross_diffusion_CD(omegaIP, gradK, gradOmega);
+		const number CDkw = cross_diffusion_CD(omegaIP, gradK, gradOmega,m_imDensitySCVF[ip]);
 		const number F1 = blending_function_F1( kIP, omegaBlend, m_imKinViscositySCVF[ip], m_imWallDistanceSCVF[ip], CDkw);
 		const number F2 = blending_function_F2(kIP, omegaIP, m_imKinViscositySCVF[ip], m_imWallDistanceSCVF[ip]);
 		
@@ -841,8 +879,10 @@ add_def_A_elem( LocalVector& d, const LocalVector& u, GridObject* elem, const Ma
 		const number sigmaOmega = blend_sst_coefficient(F1, m_sigmaOmega1, m_sigmaOmega2);
 		
 		const number rho = m_imDensitySCVF[ip];
-		const number muEffK = rho * (m_imKinViscositySCVF[ip] + sigmaK * nuT);
-		const number muEffOmega = rho * (m_imKinViscositySCVF[ip] + sigmaOmega * nuT);
+		const number nu = m_imKinViscositySCVF[ip];
+
+		const number muEffK = rho * ( m_useMaxDiffusion ? std::max(nu, sigmaK * nuT) : nu + sigmaK * nuT);
+		const number muEffOmega = rho * ( m_useMaxDiffusion ? std::max(nu, sigmaOmega * nuT) : nu + sigmaOmega * nuT);
 		
 		////////////////////////////////////////////////////////////
 		// Diffusion defect
@@ -916,7 +956,7 @@ add_def_A_elem( LocalVector& d, const LocalVector& u, GridObject* elem, const Ma
 		// Evaluate SST blending functions
 		////////////////////////////////////////////////////////////
 
-		const number CDkw = cross_diffusion_CD(omega, gradK, gradOmega);
+		const number CDkw = cross_diffusion_CD(omega, gradK, gradOmega, m_imDensitySCV_A[ip]);
 		const number F1 = blending_function_F1(k, omega, m_imKinViscositySCV[ip], m_imWallDistanceSCV[ip], CDkw);
 		const number F2 = blending_function_F2(k, omega, m_imKinViscositySCV[ip], m_imWallDistanceSCV[ip]);
 		
@@ -1297,11 +1337,10 @@ blending_function_F1(number k, number omega, number nu, number wallDistance, num
 	const number omegaEff = std::max(omega, 1.0e-12);
 	const number dEff = std::max(wallDistance, 1.0e-12);
 	const number nuEff = std::max(nu, 0.0);
-	const number CDEff = std::max(CDkw, 1.0e-10);
 
 	const number arg1_1 = std::sqrt(kEff) / (m_betaStar * omegaEff * dEff);
 	const number arg1_2 = 500.0 * nuEff / (dEff * dEff * omegaEff);
-	const number arg1_3 = 4.0 * m_sigmaOmega2 * kEff / (CDEff * dEff * dEff);
+	const number arg1_3 = 4.0 * m_sigmaOmega2 * kEff / (CDkw * dEff * dEff);
 
 	const number arg1 = std::min(std::min(std::max(arg1_1, arg1_2), arg1_3), 10.0);
 	const number arg1Squared = arg1 * arg1;
@@ -1338,13 +1377,14 @@ blending_function_F2(number k, number omega, number nu, number wallDistance) con
 
 template <typename TDomain>
 number RANSTurbulenceFV1<TDomain>::
-cross_diffusion_CD(number omega, const MathVector<dim>& gradK, const MathVector<dim>& gradOmega) const
+cross_diffusion_CD(number omega, const MathVector<dim>& gradK, const MathVector<dim>& gradOmega, number rho) const
 {
+	UG_COND_THROW( !std::isfinite(rho) || rho <= 0.0, "RANSTurbulenceFV1: Invalid density.");
 
 	const number omegaEff = std::max(omega, 1.0e-12);
 	const number crossDiffusion = 2.0 * m_sigmaOmega2 * VecDot(gradK, gradOmega) / omegaEff;
 
-	return std::max(crossDiffusion, 1.0e-10);
+	return std::max(crossDiffusion, 1.0e-10 / rho);
 }
 
 template <typename TDomain>
@@ -1462,8 +1502,8 @@ void RANSTurbulenceFV1<TDomain>::turbulent_viscosity_derivatives(number& dNuT_dK
 }
 
 template <typename TDomain>
-number RANSTurbulenceFV1<TDomain>::
-evaluate_turbulent_kinematic_viscosity(number k, number omega, const MathMatrix<dim, dim>& gradU, number nu, number wallDistance) const
+number RANSTurbulenceFV1<TDomain>:: evaluate_turbulent_dynamic_viscosity( number k, number omega, const MathMatrix<dim, dim>& gradU, number nu,
+	number wallDistance, number rho, number correction) const
 {
 	const number kEff = std::max(k, 0.0);
 	const number omegaEff = std::max(omega, 1.0e-12);
@@ -1471,9 +1511,9 @@ evaluate_turbulent_kinematic_viscosity(number k, number omega, const MathMatrix<
 	const number wallDistanceEff = std::max(wallDistance, 1.0e-12);
 
 	const number strainMag = strain_rate_magnitude(gradU);
-	const number F2 = blending_function_F2(kEff, omegaEff, nuEff, wallDistanceEff);
 
-	return turbulent_kinematic_viscosity(kEff, omegaEff, strainMag, F2);
+	const number F2 = blending_function_F2( kEff, omegaEff, nuEff, wallDistanceEff);
+	return rho * correction * turbulent_kinematic_viscosity( kEff, omegaEff, strainMag, F2);
 }
 
 template <typename TDomain>
@@ -1636,7 +1676,8 @@ wall_omega_equilibrium_correction(size_t ip, number omegaRef) const
 
 		const number nuTRef = 2.0 * kRef / (W + W2);
 
-		const number nuEff = m_imKinViscositySCV[ip] + m_sigmaOmega1 * nuTRef;
+		const number nu = m_imKinViscositySCV[ip];
+		const number nuEff = m_useMaxDiffusion ? std::max(nu, m_sigmaOmega1 * nuTRef) : nu + m_sigmaOmega1 * nuTRef;
 
 		correction += nuEff * (W - W2) / (h * h);
 	}
@@ -1647,7 +1688,7 @@ wall_omega_equilibrium_correction(size_t ip, number omegaRef) const
 template <typename TDomain>
 template <typename TElem, typename TFVGeom>
 void RANSTurbulenceFV1<TDomain>::
-ex_turbulent_kinematic_viscosity(number vValue[], const MathVector<dim> vGlobIP[], number time, int si, const LocalVector& u, GridObject* elem, const MathVector<dim> vCornerCoords[], const MathVector<TFVGeom::dim> vLocIP[], const size_t nip, bool bDeriv, std::vector<std::vector<number> > vvvDeriv[])
+ex_turbulent_dynamic_viscosity(number vValue[], const MathVector<dim> vGlobIP[], number time, int si, const LocalVector& u, GridObject* elem, const MathVector<dim> vCornerCoords[], const MathVector<TFVGeom::dim> vLocIP[], const size_t nip, bool bDeriv, std::vector<std::vector<number> > vvvDeriv[])
 {
 	if(nip == 0) return;
 	static const TFVGeom& geo = GeomProvider<TFVGeom>::get();
@@ -1658,7 +1699,7 @@ ex_turbulent_kinematic_viscosity(number vValue[], const MathVector<dim> vGlobIP[
 	UG_ASSERT(!atSCVF || nip == geo.num_scvf(), "SCVF export integration-point mismatch.");
 	UG_ASSERT(!atSCV || nip == geo.num_scv(), "SCV export integration-point mismatch.");
 	LocalVector* uAux = const_cast<LocalVector*>(&u);
-	const FunctionIndexMapping& turbulenceMap = m_exTurbulentKinViscosity->map();
+	const FunctionIndexMapping& turbulenceMap = m_exTurbDynamicViscosity->map();
 	struct MappingRestore
 	{
 		LocalVector& vector;
@@ -1671,6 +1712,8 @@ ex_turbulent_kinematic_viscosity(number vValue[], const MathVector<dim> vGlobIP[
 	std::vector<number> vK(nip, 0.0);
 	std::vector<number> vOmega(nip, 0.0);
 	std::vector<number> vNu(nip);
+	std::vector<number> vRho(nip);
+	std::vector<number> vCorrection(nip, 1.0);
 	std::vector<number> vWallDistance(nip);
 	std::vector<MathMatrix<dim, dim> > vGradU(nip);
 	std::vector<std::vector<number> > vShapes(nip, std::vector<number>(numSH, 0.0));
@@ -1708,24 +1751,82 @@ ex_turbulent_kinematic_viscosity(number vValue[], const MathVector<dim> vGlobIP[
 		(*(m_imWallDistanceSCVF.user_data()))(&vWallDistance[0], vGlobIP, time, si, elem, vCornerCoords, vLocIP, nip, uAux, NULL);
 		uAux->access_by_map(turbulenceMap);
 	}
+	////////////////////////////////////////////////////////////
+	// Evaluate density
+	////////////////////////////////////////////////////////////
+
+	(*(m_imDensitySCVF.user_data()))(&vRho[0], vGlobIP, time, si, elem, vCornerCoords, vLocIP, nip, uAux, NULL);
+	uAux->access_by_map(turbulenceMap);
+
+	////////////////////////////////////////////////////////////
+	// Evaluate logarithmic viscosity correction
+	////////////////////////////////////////////////////////////
+
+	if(m_spLogViscosityCorrection.valid())
+	{
+		(*m_spLogViscosityCorrection)( &vCorrection[0], vGlobIP, time, si, elem, vCornerCoords, vLocIP, nip, uAux, NULL);
+		uAux->access_by_map(turbulenceMap);
+	}
+	
 	for(size_t ip = 0; ip < nip; ++ip)
 	{
-		vValue[ip] = evaluate_turbulent_kinematic_viscosity(vK[ip], vOmega[ip], vGradU[ip], vNu[ip], vWallDistance[ip]);
+		////////////////////////////////////////////////////////////
+		// Dynamic viscosity
+		////////////////////////////////////////////////////////////
+
+		const number mu = vRho[ip] * vNu[ip];
+
+		const number muT = evaluate_turbulent_dynamic_viscosity( vK[ip], vOmega[ip], vGradU[ip], vNu[ip], vWallDistance[ip], vRho[ip], vCorrection[ip]);
+
+		////////////////////////////////////////////////////////////
+		// Effective dynamic viscosity
+		////////////////////////////////////////////////////////////
+
+		if(m_useMaxViscosity)
+			vValue[ip] = std::max(mu, muT);
+		else
+			vValue[ip] = mu + muT;
+
+		////////////////////////////////////////////////////////////
+		// Initialize derivatives
+		////////////////////////////////////////////////////////////
+
 		if(!bDeriv) continue;
+
 		for(size_t fct = 0; fct < vvvDeriv[ip].size(); ++fct)
 		{
-			for(size_t sh = 0; sh < vvvDeriv[ip][fct].size(); ++sh) vvvDeriv[ip][fct][sh] = 0.0;
+			for(size_t sh = 0; sh < vvvDeriv[ip][fct].size(); ++sh)
+			{
+				vvvDeriv[ip][fct][sh] = 0.0;
+			}
 		}
-		if(!m_linearizeExportedViscosity) continue;
+
+		if(!m_linearizeExportedViscosity)
+			continue;
+
+		if(m_useMaxViscosity && mu >= muT)
+			continue;
+
+		////////////////////////////////////////////////////////////
+		// Turbulent viscosity derivatives
+		////////////////////////////////////////////////////////////
+
 		const number strainMag = strain_rate_magnitude(vGradU[ip]);
-		const number F2 = blending_function_F2(vK[ip], vOmega[ip], vNu[ip], vWallDistance[ip]);
+
+		const number F2 = blending_function_F2( vK[ip], vOmega[ip], vNu[ip], vWallDistance[ip]);
+
 		number dNuT_dK = 0.0;
 		number dNuT_dOmega = 0.0;
-		turbulent_viscosity_derivatives(dNuT_dK, dNuT_dOmega, vK[ip], vOmega[ip], strainMag, F2, vNu[ip], vWallDistance[ip]);
+
+		turbulent_viscosity_derivatives( dNuT_dK, dNuT_dOmega, vK[ip], vOmega[ip], strainMag, F2, vNu[ip], vWallDistance[ip]);
+
+		const number factor = vRho[ip] * vCorrection[ip];
+
 		for(size_t sh = 0; sh < numSH; ++sh)
 		{
-			vvvDeriv[ip][_K_][sh] = dNuT_dK * vShapes[ip][sh];
-			vvvDeriv[ip][_OMEGA_][sh] = dNuT_dOmega * vShapes[ip][sh];
+			vvvDeriv[ip][_K_][sh] = factor * dNuT_dK * vShapes[ip][sh];
+
+			vvvDeriv[ip][_OMEGA_][sh] = factor * dNuT_dOmega * vShapes[ip][sh];
 		}
 	}
 }
@@ -1801,19 +1902,15 @@ ex_sst_diagnostic(number vValue[], const MathVector<dim> vGlobIP[], number time,
 {
 	if(nip == 0) return;
 
-	static const TFVGeom& geo =
-		GeomProvider<TFVGeom>::get();
+	static const TFVGeom& geo = GeomProvider<TFVGeom>::get();
 
-	typedef typename reference_element_traits<TElem>::
-		reference_element_type ref_elem_type;
+	typedef typename reference_element_traits<TElem>::reference_element_type ref_elem_type;
 
-	static const size_t numSH =
-		ref_elem_type::numCorners;
+	static const size_t numSH = ref_elem_type::numCorners;
 
 	static const int refDim = TFVGeom::dim;
 
-	const bool atSCVF =
-		vLocIP == geo.scvf_local_ips();
+	const bool atSCVF = vLocIP == geo.scvf_local_ips();
 
 	const bool atSCV =
 		vLocIP == geo.scv_local_ips();
@@ -1872,6 +1969,7 @@ ex_sst_diagnostic(number vValue[], const MathVector<dim> vGlobIP[], number time,
 	std::vector<number> vOmega(nip, 0.0);
 
 	std::vector<number> vNu(nip);
+	std::vector<number> vRho(nip);
 	std::vector<number> vWallDistance(nip);
 
 	std::vector<MathVector<dim> > vGradK(nip);
@@ -1901,8 +1999,7 @@ ex_sst_diagnostic(number vValue[], const MathVector<dim> vGlobIP[], number time,
 
 		if(atSCVF)
 		{
-			const typename TFVGeom::SCVF& scvf =
-				geo.scvf(ip);
+			const typename TFVGeom::SCVF& scvf = geo.scvf(ip);
 
 			for(size_t sh = 0; sh < numSH; ++sh)
 			{
@@ -1910,14 +2007,10 @@ ex_sst_diagnostic(number vValue[], const MathVector<dim> vGlobIP[], number time,
 				vGlobalGrad[sh] = scvf.global_grad(sh);
 			}
 
-			vGradU[ip] =
-				m_imVelocityGradientSCVF[ip];
-
-			vNu[ip] =
-				m_imKinViscositySCVF[ip];
-
-			vWallDistance[ip] =
-				m_imWallDistanceSCVF[ip];
+			vGradU[ip] = m_imVelocityGradientSCVF[ip];
+			vNu[ip] = m_imKinViscositySCVF[ip];
+			vWallDistance[ip] = m_imWallDistanceSCVF[ip];
+			vRho[ip] = m_imDensitySCVF[ip];
 		}
 
 		////////////////////////////////////////////////////////
@@ -1926,22 +2019,17 @@ ex_sst_diagnostic(number vValue[], const MathVector<dim> vGlobIP[], number time,
 
 		else if(atSCV)
 		{
-			const typename TFVGeom::SCV& scv =
-				geo.scv(ip);
+			const typename TFVGeom::SCV& scv = geo.scv(ip);
 
 			vShape[scv.node_id()] = 1.0;
 
 			for(size_t sh = 0; sh < numSH; ++sh)
 				vGlobalGrad[sh] = scv.global_grad(sh);
 
-			vGradU[ip] =
-				m_imVelocityGradientSCV[ip];
-
-			vNu[ip] =
-				m_imKinViscositySCV[ip];
-
-			vWallDistance[ip] =
-				m_imWallDistanceSCV[ip];
+			vGradU[ip] = m_imVelocityGradientSCV[ip];
+			vNu[ip] = m_imKinViscositySCV[ip];
+			vWallDistance[ip] = m_imWallDistanceSCV[ip];
+			vRho[ip] = m_imDensitySCV_A[ip];
 		}
 
 		////////////////////////////////////////////////////////
@@ -1955,15 +2043,11 @@ ex_sst_diagnostic(number vValue[], const MathVector<dim> vGlobIP[], number time,
 			trialSpace.shapes(vShape, vLocIP[ip]);
 			trialSpace.grads(vLocalGrad, vLocIP[ip]);
 
-			mapping.jacobian_transposed_inverse(
-				JTInv, vLocIP[ip]);
+			mapping.jacobian_transposed_inverse( JTInv, vLocIP[ip]);
 
 			for(size_t sh = 0; sh < numSH; ++sh)
 			{
-				MatVecMult(
-					vGlobalGrad[sh],
-					JTInv,
-					vLocalGrad[sh]);
+				MatVecMult(vGlobalGrad[sh], JTInv, vLocalGrad[sh]);
 			}
 		}
 
@@ -1979,11 +2063,9 @@ ex_sst_diagnostic(number vValue[], const MathVector<dim> vGlobIP[], number time,
 
 			for(int d = 0; d < dim; ++d)
 			{
-				vGradK[ip][d] +=
-					vGlobalGrad[sh][d] * u(_K_, sh);
+				vGradK[ip][d] += vGlobalGrad[sh][d] * u(_K_, sh);
 
-				vGradOmega[ip][d] +=
-					vGlobalGrad[sh][d] * u(_OMEGA_, sh);
+				vGradOmega[ip][d] += vGlobalGrad[sh][d] * u(_OMEGA_, sh);
 			}
 		}
 	}
@@ -2005,6 +2087,10 @@ ex_sst_diagnostic(number vValue[], const MathVector<dim> vGlobIP[], number time,
 		(*(m_imWallDistanceSCVF.user_data()))( &vWallDistance[0], vGlobIP, time, si, elem, vCornerCoords, vLocIP, nip, uAux, NULL);
 
 		uAux->access_by_map(turbulenceMap);
+		
+		(*(m_imDensitySCVF.user_data()))(&vRho[0], vGlobIP, time, si, elem, vCornerCoords, vLocIP, nip, uAux, NULL);
+
+		uAux->access_by_map(turbulenceMap);
 	}
 
 	////////////////////////////////////////////////////////////
@@ -2021,7 +2107,7 @@ ex_sst_diagnostic(number vValue[], const MathVector<dim> vGlobIP[], number time,
 		// Blending functions and cross diffusion
 		////////////////////////////////////////////////////////
 
-		const number CDkw = cross_diffusion_CD( omega, vGradK[ip], vGradOmega[ip]);
+		const number CDkw = cross_diffusion_CD( omega, vGradK[ip], vGradOmega[ip], vRho[ip]);
 		const number F1 = blending_function_F1( k, omega, vNu[ip], vWallDistance[ip],CDkw);
 		const number F2 = blending_function_F2(k, omega, vNu[ip], vWallDistance[ip]);
 		const number crossDiffusionOmega = cross_diffusion_omega( F1, omega, vGradK[ip], vGradOmega[ip]);
@@ -2223,7 +2309,7 @@ lin_def_velocity_gradient_scv( const LocalVector& u, std::vector<std::vector<Mat
 			}
 		}
 
-		const number CDkw = cross_diffusion_CD(omega, gradK, gradOmega);
+		const number CDkw = cross_diffusion_CD(omega, gradK, gradOmega, m_imDensitySCV_A[ip]);
 
 		const number F1 = blending_function_F1( k, omega, m_imKinViscositySCV[ip], m_imWallDistanceSCV[ip], CDkw);
 
@@ -2383,7 +2469,7 @@ lin_def_velocity_gradient_scvf( const LocalVector& u, std::vector<std::vector<Ma
 		
 		const number nuT = turbulent_kinematic_viscosity( kIP, omegaIP, strainMag, F2);
 
-		const number CDkw = cross_diffusion_CD(omegaIP, gradK, gradOmega);
+		const number CDkw = cross_diffusion_CD(omegaIP, gradK, gradOmega, m_imDensitySCVF[ip]);
 		
 		const number F1 = blending_function_F1( kIP, omegaBlend, m_imKinViscositySCVF[ip], m_imWallDistanceSCVF[ip], CDkw);
 
@@ -2398,8 +2484,13 @@ lin_def_velocity_gradient_scvf( const LocalVector& u, std::vector<std::vector<Ma
 		// Derivatives of diffusion fluxes with respect
 		// to the velocity gradient.
 		const number rho = m_imDensitySCVF[ip];
-		const number coeffK = 2.0 * rho * sigmaK * nuT * gradKNormal / (strainMag * strainMag);
-		const number coeffOmega = 2.0 * rho * sigmaOmega * nuT * gradOmegaNormal / (strainMag * strainMag);
+		const number nu = m_imKinViscositySCVF[ip];
+
+		const number sigmaKJac = (!m_useMaxDiffusion || sigmaK * nuT > nu) ? sigmaK : 0.0;
+		const number sigmaOmegaJac = (!m_useMaxDiffusion || sigmaOmega * nuT > nu) ? sigmaOmega : 0.0;
+
+		const number coeffK = 2.0 * rho * sigmaKJac * nuT * gradKNormal / (strainMag * strainMag);
+		const number coeffOmega = 2.0 * rho * sigmaOmegaJac * nuT * gradOmegaNormal / (strainMag * strainMag);
 
 		for(int i = 0; i < dim; ++i)
 		{
@@ -2501,7 +2592,7 @@ register_func()
 	m_imVelocityGradientSCV.set_fct(id, this, &T::template lin_def_velocity_gradient_scv<TElem, TFVGeom>);
 	m_imVelocityGradientSCVF.set_fct(id, this, &T::template lin_def_velocity_gradient_scvf<TElem, TFVGeom>);
 	
-	m_exTurbulentKinViscosity->template set_fct<T, refDim>(id, this, &T::template ex_turbulent_kinematic_viscosity<TElem, TFVGeom>);
+	m_exTurbDynamicViscosity->template set_fct<T, refDim>(id, this, &T::template ex_turbulent_dynamic_viscosity<TElem, TFVGeom>);
 	m_exK->template set_fct<T, refDim>(id, this, &T::template ex_turbulent_kinetic_energy<TElem, TFVGeom>);
 	m_exOmega->template set_fct<T, refDim>(id, this, &T::template ex_specific_dissipation_rate<TElem, TFVGeom>);
 	
