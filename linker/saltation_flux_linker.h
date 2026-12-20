@@ -16,7 +16,7 @@
  *
  * where
  *
- *      tau_Gamma = 2 mu_a P D n,
+ *      tau_Gamma = 2 mu_eff P D n,
  *
  *      D = 1/2 (grad(u) + grad(u)^T),
  *
@@ -35,7 +35,7 @@
  *
  *      tau_salt = mu_eff sqrt(2 D:D),
  *
- *      mu_eff = mu_a + rho_a nu_t,
+ *      mu_eff is the supplied effective dynamic viscosity,
  *
  *      D = 1/2 (grad(u) + grad(u)^T),
  *
@@ -68,7 +68,7 @@ class SaltationFluxLinker : public StdDataLinker<SaltationFluxLinker<dim>, MathV
 
 public:
 
-	SaltationFluxLinker() : m_spVolumeGrad(NULL), m_spDVolumeGrad(NULL), m_spVelocityGrad(NULL), m_spDVelocityGrad(NULL), m_spTurbulentKinViscosity(NULL), m_spDTurbulentKinViscosity(NULL), m_spVelocity(NULL), m_spDVelocity(NULL), m_spNormal(NULL), m_spDNormal(NULL), Inter(NULL), m_C(5.5), m_uStarThreshold(0.22), m_epsNormal(1e-8), m_epsDelta(1e-8), m_epsVelocity(1e-4), m_directionMode(VELOCITY_DIRECTION), m_useWallStress(false), m_useDeltaGamma(true)
+	SaltationFluxLinker() : m_spVolumeGrad(NULL), m_spDVolumeGrad(NULL), m_spVelocityGrad(NULL), m_spDVelocityGrad(NULL), m_spTurbulentDynViscosity(NULL), m_spDTurbulentDynViscosity(NULL), m_spVelocity(NULL), m_spDVelocity(NULL), m_spNormal(NULL), m_spDNormal(NULL), Inter(NULL), m_C(5.5), m_uStarThreshold(0.22), m_epsNormal(1e-8), m_epsDelta(1e-8), m_epsVelocity(1e-4), m_directionMode(VELOCITY_DIRECTION), m_useWallStress(false), m_useDeltaGamma(true)
 	{
 		this->set_num_input(5);
 	}
@@ -102,7 +102,7 @@ private:
 	// Flux evaluation
 	////////////////////////////////////////////////////////////////////////////
 
-	void compute_flux(MathVector<dim>& flux, const MathVector<dim>& gradC, const MathMatrix<dim,dim>& gradU, number nuT, const MathVector<dim>& velocity, const MathVector<dim>& normal) const
+	void compute_flux(MathVector<dim>& flux, const MathVector<dim>& gradC, const MathMatrix<dim,dim>& gradU, number mu_eff, const MathVector<dim>& velocity, const MathVector<dim>& normal) const
 	{
 		VecSet(flux, 0.0);
 
@@ -113,7 +113,7 @@ private:
 		if(grav <= 0.0) UG_THROW("SaltationFluxLinker: gravity magnitude must be positive.");
 
 		SaltationData data;
-		compute_saltation_data(data, gradC, gradU, nuT, velocity, normal);
+		compute_saltation_data(data, gradC, gradU, mu_eff, velocity, normal);
 
 		if(data.deltaGamma <= 0.0) return;
 		if(data.uStar <= m_uStarThreshold) return;
@@ -147,13 +147,13 @@ private:
 	void compute_flux_derivative(MathVector<dim>& dFlux,
 								 const MathVector<dim>& gradC,
 								 const MathMatrix<dim,dim>& gradU,
-								 number nuT,
+								 number mu_eff,
 								 const MathVector<dim>& velocity,
 								 const MathVector<dim>& normal,
 								 const MathVector<dim>& dGradC,
 								 const MathMatrix<dim,dim>& dGradU,
 								 const MathVector<dim>& dVelocity,
-								 number dNuT = 0.0) const
+								 number dMu = 0.0) const
 	{
 		VecSet(dFlux, 0.0);
 
@@ -161,22 +161,19 @@ private:
 			UG_THROW("SaltationFluxLinker: Interface pointer is null.");
 
 		const number rho_a = Inter->Density_a();
-		const number mu_a = Inter->Viscosity_a();
-		const number mu_t = rho_a*nuT;
-		const number mu_eff = mu_a + mu_t;
 		const number grav = std::fabs(Inter->gravity());
 
 		if(rho_a <= 0.0)
 			UG_THROW("SaltationFluxLinker: air density must be positive.");
 
-		if(mu_a < 0.0)
-			UG_THROW("SaltationFluxLinker: air viscosity must be non-negative.");
+		if(!std::isfinite(mu_eff) || mu_eff < 0.0)
+			UG_THROW("SaltationFluxLinker: dynamic viscosity must be finite and non-negative.");
 
 		if(grav <= 0.0)
 			UG_THROW("SaltationFluxLinker: gravity magnitude must be positive.");
 
 		SaltationData data;
-		compute_saltation_data(data, gradC, gradU, nuT, velocity, normal);
+		compute_saltation_data(data, gradC, gradU, mu_eff, velocity, normal);
 
 		if(data.deltaGamma <= 0.0)
 			return;
@@ -224,7 +221,7 @@ private:
 			dNDn += dn[d]*data.Dn[d] + data.normal[d]*dDn[d];
 
 		MathVector<dim> dTau;
-		const number dMuEff = rho_a*dNuT;
+		const number dMuEff = dMu;
 
 		for(size_t d = 0; d < dim; ++d)
 		{
@@ -312,7 +309,7 @@ private:
 		}
 	}
 	
-	void compute_saltation_data(SaltationData& data, const MathVector<dim>& gradC, const MathMatrix<dim,dim>& gradU, number nuT, const MathVector<dim>& velocity, const MathVector<dim>& normal) const
+	void compute_saltation_data(SaltationData& data, const MathVector<dim>& gradC, const MathMatrix<dim,dim>& gradU, number mu_eff, const MathVector<dim>& velocity, const MathVector<dim>& normal) const
 	{
 		data.sDelta = 0.0;
 		data.deltaGamma = 0.0;
@@ -331,17 +328,12 @@ private:
 			UG_THROW("SaltationFluxLinker: Interface pointer is null.");
 
 		const number rho_a = Inter->Density_a();
-		const number mu_a = Inter->Viscosity_a();
-		const number mu_t = rho_a*nuT;
-		const number mu_eff = mu_a + mu_t;
 
 		if(rho_a <= 0.0)
 			UG_THROW("SaltationFluxLinker: air density must be positive.");
 
-		if(mu_a < 0.0)
-			UG_THROW("SaltationFluxLinker: air viscosity must be non-negative.");
-		if(nuT < 0.0)
-			UG_THROW("SaltationFluxLinker: turbulent kinematic viscosity must be non-negative.");
+		if(!std::isfinite(mu_eff) || mu_eff < 0.0)
+			UG_THROW("SaltationFluxLinker: dynamic viscosity must be finite and non-negative.");
 
 		number gradC2 = 0.0;
 
@@ -436,17 +428,17 @@ public:
 	{
 		MathVector<dim> gradC;
 		MathMatrix<dim,dim> gradU;
-		number nuT;
+		number MuT;
 		MathVector<dim> velocity;
 		MathVector<dim> normal;
 		
-		(*m_spTurbulentKinViscosity)(nuT, globIP, time, si);
+		(*m_spTurbulentDynViscosity)(MuT, globIP, time, si);
 		(*m_spVolumeGrad)(gradC, globIP, time, si);
 		(*m_spVelocityGrad)(gradU, globIP, time, si);
 		(*m_spVelocity)(velocity, globIP, time, si);
 		(*m_spNormal)(normal, globIP, time, si);
 
-		compute_flux(value, gradC, gradU, nuT, velocity, normal);
+		compute_flux(value, gradC, gradU, MuT, velocity, normal);
 	}
 
 
@@ -461,19 +453,19 @@ public:
 		
 		std::vector<MathVector<dim> > vVolumeGrad(nip);
 		std::vector<MathMatrix<dim,dim> > vVelocityGrad(nip);
-		std::vector<number> vNuT(nip);
+		std::vector<number> vMu(nip);
 		std::vector<MathVector<dim> > vVelocity(nip);
 		std::vector<MathVector<dim> > vNormal(nip);
 		
 		
-		(*m_spTurbulentKinViscosity)(&vNuT[0], vGlobIP, time, si, elem, vCornerCoords, vLocIP, nip, u, vJT);
+		(*m_spTurbulentDynViscosity)(&vMu[0], vGlobIP, time, si, elem, vCornerCoords, vLocIP, nip, u, vJT);
 		(*m_spVolumeGrad)(&vVolumeGrad[0], vGlobIP, time, si, elem, vCornerCoords, vLocIP, nip, u, vJT);
 		(*m_spVelocityGrad)(&vVelocityGrad[0], vGlobIP, time, si, elem, vCornerCoords, vLocIP, nip, u, vJT);
 		(*m_spVelocity)(&vVelocity[0], vGlobIP, time, si, elem, vCornerCoords, vLocIP, nip, u, vJT);
 		(*m_spNormal)(&vNormal[0], vGlobIP, time, si, elem, vCornerCoords, vLocIP, nip, u, vJT);
 
 		for(size_t ip = 0; ip < nip; ++ip)
-			compute_flux(vValue[ip], vVolumeGrad[ip], vVelocityGrad[ip], vNuT[ip], vVelocity[ip], vNormal[ip]);
+			compute_flux(vValue[ip], vVolumeGrad[ip], vVelocityGrad[ip], vMu[ip], vVelocity[ip], vNormal[ip]);
 	}
 
 
@@ -489,18 +481,18 @@ public:
 		
 		const int s_DC_ = base_type::series_id(_DC_, s);
 		const int s_DU_ = base_type::series_id(_DU_, s);
-		const int s_DNUT_ = base_type::series_id(_DNUT_, s);
+		const int s_MU_ = base_type::series_id(_MU_, s);
 		const int s_VEL_ = base_type::series_id(_VEL_, s);
 		const int s_NORMAL_ = base_type::series_id(_NORMAL_, s);
 
 		const MathVector<dim>* vVolumeGrad = m_spVolumeGrad->values(s_DC_);
 		const MathMatrix<dim,dim>* vVelocityGrad = m_spVelocityGrad->values(s_DU_);
-		const number* vNuT = m_spTurbulentKinViscosity->values(s_DNUT_);
+		const number* vMu = m_spTurbulentDynViscosity->values(s_MU_);
 		const MathVector<dim>* vVelocity = m_spVelocity->values(s_VEL_);
 		const MathVector<dim>* vNormal = m_spNormal->values(s_NORMAL_);
 
 		for(size_t ip = 0; ip < nip; ++ip)
-			compute_flux(vValue[ip], vVolumeGrad[ip], vVelocityGrad[ip], vNuT[ip], vVelocity[ip], vNormal[ip]);
+			compute_flux(vValue[ip], vVolumeGrad[ip], vVelocityGrad[ip], vMu[ip], vVelocity[ip], vNormal[ip]);
 
 		if(!bDeriv || this->zero_derivative()) return;
 
@@ -529,7 +521,7 @@ public:
 						MatSet(zeroGradU, 0.0);
 						VecSet(zeroVelocity, 0.0);
 
-						compute_flux_derivative(dFlux, vVolumeGrad[ip], vVelocityGrad[ip], vNuT[ip], vVelocity[ip], vNormal[ip], vDVolumeGrad[sh], zeroGradU, zeroVelocity);
+						compute_flux_derivative(dFlux, vVolumeGrad[ip], vVelocityGrad[ip], vMu[ip], vVelocity[ip], vNormal[ip], vDVolumeGrad[sh], zeroGradU, zeroVelocity);
 
 						vvvDeriv[ip][commonFct][sh] += dFlux;
 					}
@@ -560,15 +552,16 @@ public:
 						VecSet(zeroGradC, 0.0);
 						VecSet(zeroVelocity, 0.0);
 
-						compute_flux_derivative(dFlux, vVolumeGrad[ip], vVelocityGrad[ip], vNuT[ip], vVelocity[ip], vNormal[ip], zeroGradC, vDVelocityGrad[sh], zeroVelocity);
+						compute_flux_derivative(dFlux, vVolumeGrad[ip], vVelocityGrad[ip], vMu[ip], vVelocity[ip], vNormal[ip], zeroGradC, vDVelocityGrad[sh], zeroVelocity);
 
 						vvvDeriv[ip][commonFct][sh] += dFlux;
 					}
 				}
 			}
 		}
-		// Derivatives through the turbulent kinematic viscosity input.
-		if(m_spDTurbulentKinViscosity.valid() && !m_spDTurbulentKinViscosity->zero_derivative())
+		// Derivatives through the effective dynamic viscosity input.
+
+		if(m_spDTurbulentDynViscosity.valid() && !m_spDTurbulentDynViscosity->zero_derivative())
 		{
 			MathVector<dim> zeroGradC;
 			MathMatrix<dim,dim> zeroGradU;
@@ -577,21 +570,20 @@ public:
 
 			for(size_t ip = 0; ip < nip; ++ip)
 			{
-				for(size_t fct = 0; fct < m_spDTurbulentKinViscosity->num_fct(); ++fct)
+				for(size_t fct = 0; fct < m_spDTurbulentDynViscosity->num_fct(); ++fct)
 				{
-					const number* vDNuT = m_spDTurbulentKinViscosity->deriv(s_DNUT_, ip, fct);
-					const size_t commonFct = this->input_common_fct(_DNUT_, fct);
+					const number* vDMu = m_spDTurbulentDynViscosity->deriv( s_MU_, ip, fct);
+
+					const size_t commonFct = this->input_common_fct(_MU_, fct);
 
 					for(size_t sh = 0; sh < this->num_sh(commonFct); ++sh)
 					{
-
-
-
 						VecSet(zeroGradC, 0.0);
 						VecSet(zeroVelocity, 0.0);
 						MatSet(zeroGradU, 0.0);
 
-						compute_flux_derivative(dFlux, vVolumeGrad[ip], vVelocityGrad[ip], vNuT[ip], vVelocity[ip], vNormal[ip], zeroGradC, zeroGradU, zeroVelocity, vDNuT[sh]);
+						compute_flux_derivative( dFlux, vVolumeGrad[ip], vVelocityGrad[ip], vMu[ip], vVelocity[ip], vNormal[ip], zeroGradC, zeroGradU, zeroVelocity, vDMu[sh]);
+
 						vvvDeriv[ip][commonFct][sh] += dFlux;
 					}
 				}
@@ -622,7 +614,7 @@ public:
 						VecSet(zeroGradC, 0.0);
 						MatSet(zeroGradU, 0.0);
 						
-						compute_flux_derivative(dFlux, vVolumeGrad[ip], vVelocityGrad[ip], vNuT[ip], vVelocity[ip], vNormal[ip], zeroGradC, zeroGradU, vDVelocity[sh]);
+						compute_flux_derivative(dFlux, vVolumeGrad[ip], vVelocityGrad[ip], vMu[ip], vVelocity[ip], vNormal[ip], zeroGradC, zeroGradU, vDVelocity[sh]);
 
 						vvvDeriv[ip][commonFct][sh] += dFlux;
 					}
@@ -653,11 +645,11 @@ public:
 		base_type::set_input(_DU_, data, data);
 	}
 	
-	void set_turbulent_kinematic_viscosity(SmartPtr<CplUserData<number,dim> > data)
+	void set_dynamic_viscosity(SmartPtr<CplUserData<number,dim> > data)
 	{
-		m_spTurbulentKinViscosity = data;
-		m_spDTurbulentKinViscosity = data.template cast_dynamic<DependentUserData<number,dim> >();
-		base_type::set_input(_DNUT_, data, data);
+		m_spTurbulentDynViscosity = data;
+		m_spDTurbulentDynViscosity = data.template cast_dynamic<DependentUserData<number,dim> >();
+		base_type::set_input(_MU_, data, data);
 	}
 	void set_velocity(SmartPtr<CplUserData<MathVector<dim>, dim> > data)
 	{
@@ -729,7 +721,7 @@ protected:
 
 	static const size_t _DC_ = 0;
 	static const size_t _DU_ = 1;
-	static const size_t _DNUT_ = 2;
+	static const size_t _MU_ = 2;
 	static const size_t _VEL_ = 3;
 	static const size_t _NORMAL_ = 4;
 
@@ -753,8 +745,8 @@ protected:
 	// Mu_t(u)
 	////////////////////////////////////////////////////////////////////////////
 	
-	SmartPtr<CplUserData<number,dim> > m_spTurbulentKinViscosity;
-	SmartPtr<DependentUserData<number,dim> > m_spDTurbulentKinViscosity;
+	SmartPtr<CplUserData<number,dim> > m_spTurbulentDynViscosity;
+	SmartPtr<DependentUserData<number,dim> > m_spDTurbulentDynViscosity;
 	
 	////////////////////////////////////////////////////////////////////////////
 	// Vel u
